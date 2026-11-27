@@ -1,0 +1,92 @@
+# =============================================================================
+# CẤU HÌNH MẶC ĐỊNH — chạy nhanh trên CPU với dữ liệu mẫu
+# =============================================================================
+# Cách dùng:
+#   python scripts/train.py --config configs/default.yaml
+#   python scripts/train.py --set train.epochs=5 model.channels=64
+#
+# Thứ tự ưu tiên: --set (cao nhất) > file YAML này > giá trị mặc định trong code.
+# =============================================================================
+
+data:
+  # File PGN đầu vào. Hỗ trợ .pgn, .pgn.gz, .pgn.bz2, .pgn.zst.
+  pgn_path: data/sample_games.pgn
+
+  # Số VÁN tối đa được đọc (null = đọc hết file).
+  # Đây là số ván sau khi lọc Elo, không phải số thế cờ.
+  max_games: 200
+
+  # Bỏ ván nếu CẢ HAI kỳ thủ đều dưới mức Elo này (0 = không lọc).
+  min_elo: 0
+
+  # Tỉ lệ VÁN dành cho validation (0.1 = 10%). Chia theo ván để tránh rò rỉ.
+  val_split: 0.1
+
+  # Số tiến trình nạp dữ liệu (0 an toàn nhất trên Windows).
+  num_workers: 0
+
+  # Tăng cường dữ liệu: lật bàn + đổi màu ngẫu nhiên 50%.
+  # Dữ liệu mẫu quá ít nên tắt; bật khi train dữ liệu thật.
+  augment: false
+
+  # Giới hạn số THẾ CỜ giữ trong bộ nhớ (null = tất cả).
+  max_samples: null
+
+model:
+  # 15 = 12 kênh quân + 1 kênh lượt đi + 2 kênh nước đi trước (from/to).
+  in_channels: 15
+
+  # Độ rộng thân mạng (số feature map). 128 = bản đầy đủ; 64 = nhẹ hơn cho CPU.
+  channels: 128
+
+  # Độ sâu: số khối residual xếp chồng.
+  num_res_blocks: 10
+
+  # 64 ô đi × 64 ô đến = 4096 lớp Policy.
+  policy_size: 4096
+
+  # Dropout trong residual block (0 = tắt).
+  dropout: 0.0
+
+train:
+  # Seed cố định để tái lập kết quả.
+  seed: 42
+
+  # auto = GPU nếu có, ngược lại CPU. Có thể đặt "cpu" hoặc "cuda".
+  device: auto
+
+  # Số epoch: mỗi epoch = 1 lượt train + 1 lượt validate.
+  epochs: 20
+
+  # Số mẫu mỗi batch.
+  batch_size: 128
+
+  # Learning rate ban đầu của Adam.
+  lr: 0.001
+
+  # Hệ số L2 regularization.
+  weight_decay: 0.0001
+
+  # λ trong loss = policy_loss + λ * value_loss.
+  value_loss_weight: 0.5
+
+  # Cắt gradient theo norm (0 = tắt).
+  grad_clip: 1.0
+
+  # Bộ điều chỉnh LR: none | cosine | plateau.
+  lr_scheduler: cosine
+
+  # Mixed precision — chỉ có tác dụng trên GPU.
+  amp: false
+
+  # Nơi lưu best.pt / last.pt / *.meta.json.
+  checkpoint_dir: checkpoints
+
+  # Nơi lưu history.json và loss_curve.png.
+  output_dir: outputs
+
+  # Cứ bao nhiêu step thì log tiến độ (0 = tắt).
+  log_every: 50
+
+  # Early stopping: dừng nếu val loss không cải thiện sau bấy nhiêu epoch.
+  patience: 5

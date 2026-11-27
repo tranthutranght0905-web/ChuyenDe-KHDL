@@ -1,0 +1,90 @@
+# =============================================================================
+# CẤU HÌNH CHO DỮ LIỆU LICHESS THẬT — 100.000 VÁN
+# =============================================================================
+# Tải dữ liệu trước:
+#   python scripts/download_data.py --url "https://database.lichess.org/standard/lichess_db_standard_rated_2013-01.pgn.zst" --dest data/raw/lichess_2013-01.pgn.zst
+#
+# Sau đó:
+#   python scripts/train.py --config configs/lichess.yaml
+#
+# VÌ SAO ĐỔI TỪ 3.000 LÊN 100.000 VÁN?
+#   File lichess_2013-01.pgn.zst thực tế chứa 121.332 ván. Sau khi lọc
+#   Elo >= 1500 còn 101.347 ván đủ điều kiện. Trước đây max_games=3000 chỉ
+#   dùng 3.000 ván (201.807 thế cờ); nay dùng 100.000 ván (~6,7 triệu thế cờ).
+#
+# ƯỚC TÍNH TÀI NGUYÊN (CPU 8 luồng, batch 256):
+#   - Parse PGN: ~12 phút
+#   - RAM giữ danh sách Position: ~1,5 GB (đã tối ưu sys.intern)
+#   - 1 epoch: ~2,5 giờ (6,4 triệu mẫu train)
+#   - 3 epoch: ~7,5 giờ
+#
+# Muốn chạy nhiều epoch hơn (ví dụ 8 epoch như lần 3.000 ván):
+#   python scripts/train.py --config configs/lichess.yaml --set train.epochs=8
+# =============================================================================
+
+data:
+  # Dump Lichess 2013-01 (~18 MB nén, ~92 MB sau giải nén).
+  pgn_path: data/raw/lichess_2013-01.pgn.zst
+
+  # 100.000 ván đạt chuẩn Elo (file có 101.347 ván đạt >= 1500).
+  # Đây là số VÁN sau lọc Elo, không phải số thế cờ.
+  max_games: 100000
+
+  # Chỉ lấy ván có ít nhất một bên đạt 1500 Elo.
+  min_elo: 1500
+
+  # 5% số ván dành cho validation.
+  val_split: 0.05
+
+  # Windows: để 0 để tránh lỗi đa tiến trình.
+  num_workers: 0
+
+  # Bật lật bàn + đổi màu: tăng gấp đôi hiệu dụng dữ liệu.
+  augment: true
+
+  # Không giới hạn số thế cờ.
+  max_samples: null
+
+model:
+  in_channels: 15
+
+  # 64 kênh: cân bằng tốc độ CPU và chất lượng.
+  channels: 64
+
+  # 6 khối residual: ~985.479 tham số.
+  num_res_blocks: 6
+
+  policy_size: 4096
+  dropout: 0.0
+
+train:
+  seed: 42
+  device: auto
+
+  # 3 epoch là đủ với ~6,4 triệu mẫu train: mỗi epoch đã nhiều gấp ~33 lần
+  # lượng mẫu của lần train 3.000 ván trước đây. Muốn chạy lâu hơn:
+  #   --set train.epochs=8
+  epochs: 3
+
+  # Batch lớn giúp tận dụng CPU tốt hơn.
+  batch_size: 256
+
+  lr: 0.001
+  weight_decay: 0.0001
+  value_loss_weight: 0.5
+  grad_clip: 1.0
+
+  # Cosine: LR giảm dần đều qua các epoch.
+  lr_scheduler: cosine
+
+  # CPU không dùng AMP.
+  amp: false
+
+  checkpoint_dir: checkpoints
+  output_dir: outputs
+
+  # Log mỗi 200 step.
+  log_every: 200
+
+  # Dừng nếu 3 epoch liên tiếp val loss không giảm.
+  patience: 3

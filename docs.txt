@@ -1,0 +1,255 @@
+Dưới đây là lộ trình và hướng dẫn triển khai chi tiết cho dự án **Deep Learning cho Cờ vua** với mục tiêu **Supervised Learning** (học có giám sát), sử dụng **PyTorch**, dành cho trình độ **Intermediate**.
+
+Mục tiêu cốt lõi của dự án là xây dựng một mô hình **Policy-Value** (Chính sách - Giá trị): nhận vào thế cờ (bàn cờ) và đưa ra dự đoán về **nước đi tốt nhất** (policy) cùng với **đánh giá thế cờ** (value). Chúng ta sẽ học từ dữ liệu ván đấu của con người (ví dụ: từ Lichess) hoặc dữ liệu được gán nhãn bởi Stockfish.
+
+---
+
+### 🗺️ Lộ trình tổng quan (4 giai đoạn)
+
+1.  **Giai đoạn 1: Nền tảng & Dữ liệu** – Hiểu cách biểu diễn bàn cờ, thu thập và xử lý dữ liệu PGN/FEN.
+2.  **Giai đoạn 2: Kiến trúc Mô hình** – Thiết kế mạng CNN (hoặc GNN/Transformer) với hai đầu ra (Policy & Value).
+3.  **Giai đoạn 3: Huấn luyện (Training)** – Xây dựng vòng lặp huấn luyện, hàm loss và tối ưu hóa.
+4.  **Giai đoạn 4: Thực nghiệm & Đánh giá** – Đo lường độ chính xác dự đoán nước đi và sức mạnh thực tế (Elo).
+
+---
+
+### 📦 Giai đoạn 1: Xử lý Dữ liệu (Data Pipeline)
+
+#### 1.1. Biểu diễn bàn cờ (Board Encoding)
+Mạng nơ-ron không hiểu ký hiệu FEN (`rnbqkbnr/...`). Ta cần chuyển bàn cờ thành tensor số. Cách phổ biến nhất là **"15-channel board representation"** (biểu diễn 15 kênh).
+
+*   **12 kênh đầu:** Mỗi kênh đại diện cho một loại quân cờ của một bên (Tốt trắng, Mã trắng, ..., Tốt đen, ...). Giá trị là `1` nếu quân cờ đó đang ở ô đó, ngược lại là `0`.
+*   **Kênh 13:** Lượt đi (1 nếu là lượt Trắng, 0 nếu là lượt Đen).
+*   **Kênh 14 & 15:** Thông tin về nước đi trước đó (ví dụ: vị trí quân vừa di chuyển và vị trí đích), giúp mô hình hiểu ngữ cảnh.
+
+Kết quả là một tensor có kích thước `(15, 8, 8)`.
+
+#### 1.2. Mã hóa nước đi (Move Encoding)
+Bàn cờ có 64 ô. Một nước đi là sự kết hợp của ô đi và ô đến. Tổng số nước đi có thể có là `64 * 64 = 4096`. Tuy nhiên, trên thực tế, nhiều nước đi là không hợp lệ (ví dụ: Mã không thể đi thẳng). Do đó, ta thường dùng **4096 chiều** cho đầu ra policy, sau đó áp dụng **mask** để loại bỏ các nước đi không hợp lệ dựa trên luật cờ vua.
+
+#### 1.3. Xây dựng Dataset (Code Python)
+Sử dụng thư viện `python-chess` để đọc file PGN và chuyển đổi. Dưới đây là lớp `Dataset` mẫu:
+
+```python
+import chess
+import chess.pgn
+import torch
+from torch.utils.data import Dataset, DataLoader
+import numpy as np
+import io
+
+def board_to_tensor(board: chess.Board) -> torch.Tensor:
+    """Chuyển bàn cờ thành tensor 15x8x8."""
+    tensor = torch.zeros(15, 8, 8, dtype=torch.float32)
+    piece_map = board.piece_map()
+    for square, piece in piece_map.items():
+        row, col = divmod(square, 8)  # Lưu ý: cần đảo ngược tọa độ tùy cách biểu diễn
+        # 0-5: Trắng (P,N,B,R,Q,K), 6-11: Đen
+        channel = (piece.piece_type - 1) + (0 if piece.color == chess.WHITE else 6)
+        tensor[channel, row, col] = 1.0
+    # Kênh 12: Lượt đi
+    tensor[12, :, :] = 1.0 if board.turn == chess.WHITE else 0.0
+    # (Bỏ qua kênh 13, 14 cho đơn giản, có thể thêm sau)
+    return tensor
+
+def move_to_index(move: chess.Move) -> int:
+    """Mã hóa nước đi thành chỉ số 0-4095."""
+    return move.from_square * 64 + move.to_square
+
+class ChessDataset(Dataset):
+    def __init__(self, pgn_file_path, max_games=1000):
+        self.samples = []
+        with open(pgn_file_path, 'r') as f:
+            for _ in range(max_games):
+                game = chess.pgn.read_game(f)
+                if game is None:
+                    break
+                board = game.board()
+                for move in game.mainline_moves():
+                    # Lưu (trạng thái bàn cờ, nước đi thực tế đã xảy ra)
+                    self.samples.append((board.fen(), move.uci()))
+                    board.push(move)
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, idx):
+        fen, move_uci = self.samples[idx]
+        board = chess.Board(fen)
+        state_tensor = board_to_tensor(board)
+        move = chess.Move.from_uci(move_uci)
+        move_idx = move_to_index(move)
+        return state_tensor, move_idx
+
+# Sử dụng
+# dataset = ChessDataset("lichess_games.pgn", max_games=5000)
+# dataloader = DataLoader(dataset, batch_size=64, shuffle=True)
+```
+
+> **Lưu ý:** Trong thực tế, bạn cần chuẩn hóa tọa độ (hàng/cột) và xử lý các nước đi đặc biệt (phong cấp, nhập thành). Dữ liệu lớn có thể tải từ Lichess API hoặc dataset có sẵn như `Chess-Alpha-700K`.
+
+---
+
+### 🧠 Giai đoạn 2: Kiến trúc Mô hình (Policy-Value Network)
+
+Dựa trên các kiến trúc phổ biến (AlphaZero, Leela Chess Zero, chess_lite), mô hình thường là một **ResNet** (mạng residual) với hai nhánh đầu ra.
+
+*   **Backbone:** Các khối Residual (Conv2d + BatchNorm + ReLU).
+*   **Policy Head:** Đầu ra là vector xác suất trên 4096 nước đi (dùng `log_softmax`).
+*   **Value Head:** Đầu ra là một scalar trong khoảng `[-1, 1]` (dùng `tanh`), dự đoán kết quả cuối cùng (thắng/hoà/thua) từ góc nhìn của người đang đi.
+
+```python
+import torch.nn as nn
+import torch.nn.functional as F
+
+class ResidualBlock(nn.Module):
+    def __init__(self, channels):
+        super().__init__()
+        self.conv1 = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False)
+        self.bn1 = nn.BatchNorm2d(channels)
+        self.conv2 = nn.Conv2d(channels, channels, kernel_size=3, padding=1, bias=False)
+        self.bn2 = nn.BatchNorm2d(channels)
+
+    def forward(self, x):
+        residual = x
+        out = F.relu(self.bn1(self.conv1(x)))
+        out = self.bn2(self.conv2(out))
+        out += residual
+        return F.relu(out)
+
+class ChessPolicyValueNet(nn.Module):
+    def __init__(self, in_channels=15, num_res_blocks=10, channels=128):
+        super().__init__()
+        # Stem
+        self.stem = nn.Sequential(
+            nn.Conv2d(in_channels, channels, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(channels),
+            nn.ReLU(inplace=True)
+        )
+        # Residual Tower
+        self.res_blocks = nn.Sequential(*[ResidualBlock(channels) for _ in range(num_res_blocks)])
+
+        # Policy Head
+        self.policy_conv = nn.Conv2d(channels, 2, kernel_size=1, bias=False)
+        self.policy_bn = nn.BatchNorm2d(2)
+        self.policy_fc = nn.Linear(2 * 8 * 8, 4096)  # 64*64
+
+        # Value Head
+        self.value_conv = nn.Conv2d(channels, 1, kernel_size=1, bias=False)
+        self.value_bn = nn.BatchNorm2d(1)
+        self.value_fc1 = nn.Linear(1 * 8 * 8, 64)
+        self.value_fc2 = nn.Linear(64, 1)
+
+    def forward(self, x):
+        x = self.stem(x)
+        x = self.res_blocks(x)
+
+        # Policy
+        p = F.relu(self.policy_bn(self.policy_conv(x)))
+        p = p.view(p.size(0), -1)
+        policy_logits = self.policy_fc(p)
+
+        # Value
+        v = F.relu(self.value_bn(self.value_conv(x)))
+        v = v.view(v.size(0), -1)
+        v = F.relu(self.value_fc1(v))
+        value = torch.tanh(self.value_fc2(v))  # [-1, 1]
+
+        return policy_logits, value
+```
+
+> **Tùy chọn nâng cao:** Bạn có thể thay CNN bằng **Graph Neural Network (GNN)** (coi mỗi ô là một node) hoặc **Transformer** (coi 64 ô là 64 token) để nắm bắt quan hệ xa hơn, nhưng CNN là điểm khởi đầu vững chắc và dễ huấn luyện hơn.
+
+---
+
+### 🏋️ Giai đoạn 3: Huấn luyện (Training Loop)
+
+Chúng ta có hai mục tiêu loss:
+1.  **Policy Loss:** Cross-entropy giữa phân phối dự đoán và nước đi thực tế.
+2.  **Value Loss:** MSE giữa giá trị dự đoán và kết quả ván đấu (1: thắng, 0: hoà, -1: thua). *Lưu ý:* Trong supervised learning thuần túy chỉ có nước đi, bạn có thể bỏ qua Value Head hoặc gán nhãn value bằng đánh giá của Stockfish.
+
+```python
+import torch.optim as optim
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model = ChessPolicyValueNet().to(device)
+optimizer = optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
+policy_criterion = nn.CrossEntropyLoss()
+value_criterion = nn.MSELoss()
+
+def train_one_epoch(dataloader):
+    model.train()
+    total_loss = 0
+    for batch_idx, (states, move_indices) in enumerate(dataloader):
+        states = states.to(device)
+        move_indices = move_indices.to(device)
+
+        optimizer.zero_grad()
+        policy_logits, value_pred = model(states)
+
+        # Policy Loss
+        policy_loss = policy_criterion(policy_logits, move_indices)
+        # Value Loss (giả sử chưa có nhãn value, tạm bỏ qua hoặc dùng 0)
+        # Nếu có nhãn value: value_loss = value_criterion(value_pred.squeeze(), values)
+        loss = policy_loss  # + value_loss
+
+        loss.backward()
+        optimizer.step()
+        total_loss += loss.item()
+
+        if batch_idx % 100 == 0:
+            print(f"Batch {batch_idx}, Loss: {loss.item():.4f}")
+    return total_loss / len(dataloader)
+
+# Vòng lặp huấn luyện
+# for epoch in range(10):
+#     avg_loss = train_one_epoch(dataloader)
+#     print(f"Epoch {epoch+1}, Avg Loss: {avg_loss:.4f}")
+```
+
+> **Mẹo thực nghiệm:**
+> *   **Masking:** Trong lúc tính loss (và cả lúc suy luận), hãy mask các nước đi không hợp lệ bằng `-inf` trước khi `softmax` để mô hình không "học" các nước đi sai luật.
+> *   **Learning Rate Schedule:** Sử dụng `ReduceLROnPlateau` hoặc cosine annealing để hội tụ tốt hơn.
+
+---
+
+### 📊 Giai đoạn 4: Thực nghiệm & Đánh giá
+
+#### 4.1. Độ chính xác dự đoán nước đi (Move Prediction Accuracy)
+Đây là metric đơn giản nhất: bao nhiêu % thế cờ mà mô hình dự đoán đúng nước đi con người đã đi (top-1 accuracy). Với dữ liệu Lichess, mô hình CNN cơ bản có thể đạt **~40-50% top-1** sau vài epoch.
+
+#### 4.2. Đánh giá sức mạnh (Elo) với Stockfish
+Để biết mô hình chơi cờ giỏi đến đâu, hãy cho nó đấu với Stockfish ở các mức độ khác nhau.
+*   **Cách 1:** Dùng giao diện `python-chess` để kết nối với engine Stockfish (cài đặt qua `pip install stockfish`).
+*   **Cách 2:** Đánh giá gián tiếp qua việc so sánh nước đi của mô hình với nước đi tốt nhất của Stockfish (nếu mô hình chọn nước đi trùng với Stockfish ở depth cao, đó là dấu hiệu tốt).
+
+#### 4.3. Trực quan hóa
+Vẽ biểu đồ loss theo epoch, và in ra top-3 nước đi mô hình dự đoán cho một thế cờ bất kỳ để kiểm tra bằng mắt.
+
+```python
+def predict_top_moves(model, fen, top_k=3):
+    board = chess.Board(fen)
+    state = board_to_tensor(board).unsqueeze(0).to(device)
+    model.eval()
+    with torch.no_grad():
+        logits, value = model(state)
+        probs = F.softmax(logits, dim=1)
+        top_probs, top_indices = torch.topk(probs, top_k)
+    for prob, idx in zip(top_probs[0], top_indices[0]):
+        from_sq = idx.item() // 64
+        to_sq = idx.item() % 64
+        move = chess.Move(from_sq, to_sq)
+        print(f"{move.uci()}: {prob.item():.2%}")
+```
+
+---
+
+### 📚 Tài nguyên tham khảo & Mở rộng
+
+*   **Dataset:** `Chess-Alpha-700K` trên Hugging Face (chứa 700k thế cờ đã được Stockfish đánh giá) là một lựa chọn tuyệt vời để bắt đầu.
+*   **Mã nguồn tham khảo:**
+    *   `geochri/AlphaZero_Chess`: Triển khai AlphaZero từ đầu bằng PyTorch, rất hữu ích để học cách kết hợp MCTS (dù mục tiêu của bạn là supervised, nhưng code xử lý bàn cờ rất tốt).
+    *   `Rocketknight1/minimal_lczero`: Bản tái hiện tối giản của Leela Chess Zero, tập trung vào kiến trúc mạng và pipeline huấn luyện.
+*   **Hướng phát triển tiếp theo:** Sau khi mô hình supervised đã ổn định, bạn có thể kết hợp nó với **Monte Carlo Tree Search (MCTS)** để tăng sức mạnh khi suy luận (inference), hoặc chuyển sang **Reinforcement Learning (tự chơi)** để vượt qua giới hạn của dữ liệu con người.
+
+Chúc bạn triển khai dự án thành công! Nếu gặp khó khăn ở phần nào (ví dụ: xử lý PGN phức tạp, tuning hyperparameter), hãy tiếp tục đặt câu hỏi.
