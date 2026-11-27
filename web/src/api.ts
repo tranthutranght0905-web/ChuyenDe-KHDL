@@ -177,11 +177,12 @@ export const api = {
 
   // Nhờ AI chọn một nước đi.
   // temperature = 0 -> greedy (chắc chắn); > 0 -> lấy mẫu ngẫu nhiên có kiểm soát.
-  // lastMove -> nước vừa đi (UCI) cho kênh 13-14; lookahead = 1 -> Smart Lookahead 1-ply.
+  // lastMove -> nước vừa đi (UCI) cho kênh 13-14.
+  // mctsSimulations > 0 -> MCTS PUCT thuần Policy-Value (ưu tiên hơn lookahead).
   move: (
     fen: string,
     temperature = 0,
-    options?: { lastMove?: string | null; lookahead?: number },
+    options?: { lastMove?: string | null; lookahead?: number; mctsSimulations?: number },
   ) =>
     request<MoveResponse>('/api/move', {
       method: 'POST',
@@ -190,6 +191,7 @@ export const api = {
         temperature,
         last_move: options?.lastMove ?? null,
         lookahead: options?.lookahead ?? 1,
+        mcts_simulations: options?.mctsSimulations ?? 0,
       }),
     }),
 

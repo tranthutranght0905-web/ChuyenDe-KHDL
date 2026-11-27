@@ -193,13 +193,14 @@ class PolicyValueEngine:
         use_mask: bool = True,
         lookahead: int = 0,
         top_k: int = 10,
+        mcts_simulations: int = 0,
+        c_puct: float = 1.5,
     ) -> chess.Move:
         """Chọn một nước đi (bọc quanh :meth:`select_move_with_value`).
 
-        ``lookahead <= 0``: chỉ dùng phân phối Policy ở thế cờ hiện tại.
-        ``lookahead >= 1``: Smart Lookahead 1-ply — ưu tiên chiếu hết ngay,
-        né nước để đối thủ chiếu hết 1 nước, và kết hợp Policy + Value của
-        thế cờ kế tiếp trên top-``top_k`` ứng viên.
+        - ``mcts_simulations > 0``: MCTS (PUCT) thuần Policy–Value (kiểu AlphaZero).
+        - ``lookahead >= 1``: Smart Lookahead 1-ply (Policy + Value sau 1 nước).
+        - Mặc định (``0``): chỉ dùng phân phối Policy ở thế cờ hiện tại.
         """
 
         move, _ = self.select_move_with_value(
@@ -209,6 +210,8 @@ class PolicyValueEngine:
             use_mask=use_mask,
             lookahead=lookahead,
             top_k=top_k,
+            mcts_simulations=mcts_simulations,
+            c_puct=c_puct,
         )
         return move
 
@@ -221,8 +224,20 @@ class PolicyValueEngine:
         use_mask: bool = True,
         lookahead: int = 0,
         top_k: int = 10,
+        mcts_simulations: int = 0,
+        c_puct: float = 1.5,
     ) -> Tuple[chess.Move, float]:
-        """Chọn một nước đi VÀ trả về ``value`` của thế cờ hiện tại (chỉ 1 lần evaluate gốc)."""
+        """Chọn một nước đi VÀ trả về ``value`` ước lượng của thế cờ hiện tại."""
+
+        if mcts_simulations > 0:
+            from .mcts import PolicyValueMCTS
+
+            mcts = PolicyValueMCTS(
+                self, num_simulations=mcts_simulations, c_puct=c_puct
+            )
+            return mcts.select_move_with_value(
+                board, last_move=last_move, temperature=temperature
+            )
 
         probs, root_value = self.evaluate(board, last_move=last_move, use_mask=use_mask)
 

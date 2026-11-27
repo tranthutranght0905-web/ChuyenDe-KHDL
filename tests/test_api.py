@@ -121,3 +121,18 @@ def test_move_endpoint_with_last_move_and_lookahead():
     assert body["uci"] == "d1d8"
     assert body["san"] == "Rd8#"
     assert body["value"] == 1.0
+
+
+def test_move_endpoint_with_mcts_simulations():
+    """POST /api/move hỗ trợ mcts_simulations > 0 (MCTS PUCT thuần Policy-Value)."""
+    client = _client()
+    res = client.post(
+        "/api/move",
+        json={"fen": START_FEN, "temperature": 0.0, "mcts_simulations": 16},
+    )
+    if res.status_code == 409:
+        return
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["uci"]) >= 4
+    assert -1.0 <= body["value"] <= 1.0

@@ -80,3 +80,36 @@ def test_smart_lookahead_avoids_blundering_mate_in_one():
         if opponent_has_mate:
             break
     assert not opponent_has_mate
+
+
+def test_mcts_finds_mate_in_one_and_valid_value():
+    """MCTS (PUCT) thuần Policy-Value phải tìm ra chiếu hết 1 nước (Rd8#)."""
+    model = ChessPolicyValueNet(in_channels=15, channels=8, num_res_blocks=1)
+    engine = PolicyValueEngine(model)
+    board = chess.Board("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1")
+    move, value = engine.select_move_with_value(board, temperature=0.0, mcts_simulations=32)
+    assert move == chess.Move.from_uci("d1d8")
+    assert value == 1.0
+
+
+def test_mcts_multi_ply_finds_forced_mate_in_two():
+    """MCTS (PUCT) tìm sâu >= 2 ply phải tìm ra đòn chiếu hết 2 nước (Rd8+ Rxd8 Rxd8#)."""
+    torch.manual_seed(0)
+    model = ChessPolicyValueNet(in_channels=15, channels=8, num_res_blocks=1)
+    engine = PolicyValueEngine(model)
+    # Trắng có 2 Xe chồng cột d (d1, d2); Đen có Xe a8 canh d8, Vua bị nhốt hàng 8.
+    # Không có Mate-in-1, nhưng d2d8+ buộc a8d8 rồi d1d8# chiếu hết trong 2 nước.
+    board = chess.Board("r5k1/5ppp/8/8/8/6P1/3R3P/3R2K1 w - - 0 1")
+    move, value = engine.select_move_with_value(board, temperature=0.0, mcts_simulations=120)
+    assert move == chess.Move.from_uci("d2d8")
+    assert value > 0.5
+
+
+def test_mcts_returns_legal_move_from_start():
+    """MCTS từ thế xuất phát trả nước hợp lệ và value trong [-1, 1]."""
+    model = ChessPolicyValueNet(in_channels=15, channels=8, num_res_blocks=1)
+    engine = PolicyValueEngine(model)
+    board = chess.Board()
+    move, value = engine.select_move_with_value(board, temperature=0.2, mcts_simulations=24)
+    assert board.is_legal(move)
+    assert -1.0 <= value <= 1.0

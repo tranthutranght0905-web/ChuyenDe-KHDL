@@ -259,12 +259,14 @@ class ModelService:
         temperature: float = 0.0,
         last_move: Optional[str] = None,
         lookahead: int = 1,
+        mcts_simulations: int = 0,
     ) -> Dict[str, Any]:
         """Chọn một nước đi cho AI (dùng khi chơi trên web).
 
         ``temperature = 0`` -> greedy; > 0 -> lấy mẫu ngẫu nhiên có kiểm soát.
         ``last_move`` -> nước đi liền trước (UCI) để tô kênh 13/14.
-        ``lookahead`` -> 0 = Policy-only; 1 = Smart Lookahead 1-ply.
+        ``mcts_simulations > 0`` -> MCTS (PUCT) thuần Policy–Value.
+        ``lookahead`` -> 0 = Policy-only; 1 = Smart Lookahead 1-ply (khi tắt MCTS).
         """
 
         if self.engine is None:
@@ -283,6 +285,7 @@ class ModelService:
             last_move=parsed_last_move,
             temperature=temperature,
             lookahead=lookahead,
+            mcts_simulations=mcts_simulations,
         )
 
         return {

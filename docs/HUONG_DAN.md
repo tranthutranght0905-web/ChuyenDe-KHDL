@@ -20,7 +20,7 @@ cho cờ vua bằng **PyTorch** trên **Python 3.12**. Nội dung bám sát lộ
 
 ### 1.2. Tạo môi trường ảo (khuyến nghị)
 ```powershell
-cd D:\1-project\2025\8-python\deep-learning
+cd D:\ChuyenDe-KHDL\deep-learning
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
@@ -54,7 +54,7 @@ file thực thi (ví dụ `C:\engines\stockfish\stockfish.exe`). Không cần c�
 ## 2. Chạy nhanh trong 5 phút
 
 ```powershell
-# (1) Kiểm thử toàn bộ pipeline (18 test)
+# (1) Kiểm thử toàn bộ pipeline (29 test)
 python -m pytest -q
 
 # (2) Huấn luyện nhanh trên 4 ván cờ mẫu (mô hình nhỏ, ~vài giây trên CPU)
@@ -66,8 +66,9 @@ python scripts/predict.py --checkpoint checkpoints/best.pt --top-k 5
 # (4) Đánh giá trên tập validation
 python scripts/evaluate.py --checkpoint checkpoints/best.pt
 
-# (5) Đấu 10 ván với đối thủ ngẫu nhiên
-python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 10
+# (5) Đấu 10 ván với đối thủ ngẫu nhiên (1-ply Lookahead hoặc MCTS PUCT)
+python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 10 --lookahead 1
+python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 10 --mcts 64
 ```
 
 Sau bước (2) bạn sẽ có:
@@ -112,12 +113,13 @@ Chi tiết từng tầng:
 | `src/chess_ai/models/policy_value_net.py` | Mạng ResNet 2 đầu ra |
 | `src/chess_ai/training/metrics.py` | `AverageMeter`, top-k accuracy, value MAE |
 | `src/chess_ai/training/trainer.py` | Vòng lặp huấn luyện, checkpoint, scheduler, early stopping |
-| `src/chess_ai/evaluation/predict.py` | `predict_top_moves`, `PolicyValueEngine` |
-| `src/chess_ai/evaluation/play.py` | Đấu với random / Stockfish, tổng hợp kết quả |
+| `src/chess_ai/evaluation/predict.py` | `predict_top_moves`, `PolicyValueEngine` (Policy-only, Smart Lookahead 1-ply, gọi MCTS) |
+| `src/chess_ai/evaluation/mcts.py` | `PolicyValueMCTS`: tìm kiếm cây Monte Carlo (PUCT) thuần Policy–Value kiểu AlphaZero |
+| `src/chess_ai/evaluation/play.py` | Đấu với random / Stockfish (hỗ trợ `--lookahead` & `--mcts`), tổng hợp kết quả |
 | `src/chess_ai/evaluation/plots.py` | Vẽ biểu đồ lịch sử huấn luyện |
-| `src/chess_ai/api/` | Backend FastAPI: `app.py` (routes), `service.py` (nạp model/suy luận), `training_manager.py` (job nền) |
+| `src/chess_ai/api/` | Backend FastAPI: `app.py` (routes), `service.py` (nạp model/suy luận), `game_history.py` (lịch sử ván đấu), `training_manager.py` (job nền) |
 | `src/chess_ai/utils/` | `set_seed`, `resolve_device`, `get_logger` |
-| `web/` | Frontend React + TypeScript + Tailwind (xem [mục 7](#7-web-ui-react--typescript--tailwind)) |
+| `web/` | Frontend React + TypeScript + Tailwind — 5 trang (xem [mục 7](#7-web-ui-react--typescript--tailwind)) |
 
 ---
 
@@ -248,8 +250,12 @@ python scripts/plot_history.py --history outputs/history.json
 
 ### 6.3. Đấu với đối thủ ngẫu nhiên
 ```powershell
-python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 20 `
+# Smart Lookahead 1-ply (mặc định)
+python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 20 --lookahead 1 `
   --output outputs/play_random.json
+
+# MCTS (PUCT) thuần Policy–Value (64 mô phỏng / nước)
+python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 10 --mcts 64
 ```
 
 ### 6.4. Đấu với Stockfish (đo sức mạnh / Elo)
@@ -282,12 +288,12 @@ TypeScript + Tailwind** (`web/`). Frontend gọi API qua `/api/*`.
 ```powershell
 # Backend (Python)
 python -m pip install fastapi "uvicorn[standard]"
-python scripts/serve.py                 # http://127.0.0.1:8000  (tài liệu tại /docs)
+python scripts/serve.py                 # http://127.0.0.1:8001  (tài liệu tại /docs)
 
 # Frontend (Node 20+)
 cd web
 npm install
-npm run dev                             # http://127.0.0.1:5173 (hot reload, proxy /api -> :8000)
+npm run dev                             # http://localhost:5173 (hot reload, proxy /api -> :8001)
 ```
 
 Muốn chạy **một cổng duy nhất**: build tĩnh rồi chỉ chạy backend (backend tự phục
@@ -295,15 +301,16 @@ vụ `web/dist`):
 
 ```powershell
 cd web; npm run build; cd ..
-python scripts/serve.py                 # mở http://127.0.0.1:8000
+python scripts/serve.py                 # mở http://127.0.0.1:8001
 ```
 
-### 7.2. Bốn màn hình
+### 7.2. Năm màn hình
 
 | Màn hình | Chức năng |
 |----------|-----------|
-| **Play** | Đấu với model trên bàn cờ thật (kéo–thả), chọn Trắng/Đen, thanh đánh giá trực tiếp, slider "độ sáng tạo" (temperature), undo/resign. |
+| **Play** | Đấu với model trên bàn cờ thật (kéo–thả), chọn Trắng/Đen, thanh đánh giá trực tiếp, slider "độ sáng tạo" (`temperature`), chọn chế độ suy luận (**Policy** / **1-ply** / **MCTS PUCT** + số simulations), tự lưu ván khi kết thúc hoặc bấm **Save** / **Resign**. |
 | **Analyze** | Nhập FEN hoặc đi thử nước đi; hiển thị **top-k nước đi kèm xác suất**, value, mũi tên nước đi tốt nhất (mask nước không hợp lệ). |
+| **History** | Xem danh sách các ván đã đấu (lưu bền vững tại `outputs/games_history.json`), thống kê Thắng/Hoà/Thua, lọc kết quả, phát lại từng nước đi trên bàn cờ (Auto-play, phím `←/→`), Copy PGN và gửi thế cờ bất kỳ sang **Analyze**. |
 | **Train** | Cấu hình và chạy huấn luyện ngay trên web; theo dõi tiến độ theo epoch, các chỉ số top-1/top-3/loss, và biểu đồ loss/top-1 (recharts). |
 | **Model** | Thông tin checkpoint đang nạp (kiến trúc, số tham số, device, epoch), danh sách checkpoint để **nạp**, và thông tin dataset. |
 
@@ -317,7 +324,10 @@ python scripts/serve.py                 # mở http://127.0.0.1:8000
 | POST | `/api/model/load` | Nạp một checkpoint (`{"checkpoint": "checkpoints/best.pt"}`). |
 | POST | `/api/model/reload` | Nạp lại checkpoint mặc định (`best.pt`). |
 | POST | `/api/analyze` | `{"fen": "...", "top_k": 5}` → value + danh sách nước đi (san, uci, prob). |
-| POST | `/api/move` | `{"fen": "...", "temperature": 0.0}` → một nước đi cho AI. |
+| POST | `/api/move` | `{"fen": "...", "temperature": 0.0, "last_move": "e2e4", "lookahead": 1, "mcts_simulations": 64}` → một nước đi cho AI. |
+| GET | `/api/games` | Lấy danh sách lịch sử các ván đấu (mới nhất lên đầu). |
+| POST | `/api/games` | Lưu một ván đấu mới vào `outputs/games_history.json`. |
+| DELETE | `/api/games/{id}` | Xoá một ván đấu theo id (hoặc `DELETE /api/games` để xoá toàn bộ). |
 | GET | `/api/dataset` | Thông tin file PGN hiện có. |
 | GET | `/api/history` | Lịch sử huấn luyện (`outputs/history.json`). |
 | POST | `/api/train` | Bắt đầu huấn luyện nền với `overrides` (section `data`/`model`/`train`). |
@@ -328,15 +338,15 @@ python scripts/serve.py                 # mở http://127.0.0.1:8000
 
 ```
 web/src/
-├── api.ts                 # Client typed cho các endpoint
-├── App.tsx                # Layout, điều hướng tab, theo dõi trạng thái model
+├── api.ts                 # Client typed cho các endpoint (kèm /api/games & MCTS)
+├── App.tsx                # Layout, điều hướng 5 tab, theo dõi trạng thái model
 ├── lib/format.ts          # Định dạng value / eval bar / bytes
 ├── lib/chess.ts           # Bọc chess.js (move hợp lệ, trạng thái ván, ô vua bị chiếu)
 ├── components/
 │   ├── Sidebar.tsx · BoardPanel.tsx (react-chessboard v5) · EvalBar.tsx
 │   ├── MoveList.tsx · ui.tsx (Card/Button/Stat/Badge…)
 └── pages/
-    ├── PlayPage.tsx · AnalyzePage.tsx · TrainPage.tsx · ModelPage.tsx
+    ├── PlayPage.tsx · AnalyzePage.tsx · HistoryPage.tsx · TrainPage.tsx · ModelPage.tsx
 ```
 
 > Model dùng bởi UI chính là `checkpoints/best.pt`. Huấn luyện xong (qua CLI hoặc
@@ -401,10 +411,10 @@ probs = masked_softmax(logits, mask.unsqueeze(0), dim=1)
   lưu checkpoint tốt nhất, early stopping.
 - `evaluate_model(...)` dùng cho script đánh giá độc lập.
 
-### 7.5. `evaluation/`
+### 8.5. `evaluation/`
 - `predict_top_moves(...)`: trả `([(move, prob)…], value)`.
-- `PolicyValueEngine`: `select_move(board, temperature=…)` — greedy nếu `T≤0`, ngược
-  lại lấy mẫu theo `prob**(1/T)`.
+- `PolicyValueEngine`: `select_move_with_value(board, last_move=…, temperature=…, lookahead=…, mcts_simulations=…)` — hỗ trợ 3 chế độ thuần Policy–Value: **Policy-only**, **Smart Lookahead 1-ply**, và **MCTS (PUCT)**.
+- `PolicyValueMCTS` (`evaluation/mcts.py`): tìm kiếm cây Monte Carlo thuần Policy–Value (không dùng Minimax, không Alpha–Beta, không bảng điểm quân thủ công).
 - `play_single_game` / `run_match` / `play_vs_random` / `play_vs_stockfish`.
 - `plot_history` / `plot_history_file`.
 
@@ -413,7 +423,7 @@ probs = masked_softmax(logits, mask.unsqueeze(0), dim=1)
 ## 9. Kiểm thử
 
 ```powershell
-python -m pytest -q          # chạy tất cả
+python -m pytest -q          # chạy tất cả (29 test)
 python -m pytest tests/test_encoding.py -v
 ```
 
@@ -423,7 +433,9 @@ Bộ test bao gồm:
 - mask hợp lệ khớp số nước đi hợp lệ; `masked_softmax` triệt tiêu nước sai luật;
 - đối xứng `mirror`;
 - forward đúng shape, value nằm trong `[-1, 1]`;
-- pipeline dataset, collate, chia tập không rò rỉ, augment.
+- **Smart Lookahead 1-ply** (giải Mate-in-1 `Rd8#`, tránh tự sát chiếu hết ngược) và **MCTS PUCT** (giải Mate-in-1 & Mate-in-2 `Rd8+ Rxd8 Rxd8#`);
+- pipeline dataset, collate, chia tập không rò rỉ, augment;
+- các endpoint API (bao gồm `/api/move` với `last_move` / `lookahead` / `mcts_simulations` và CRUD `/api/games`).
 
 ---
 
@@ -453,16 +465,14 @@ Bộ test bao gồm:
 
 1. **Masking lúc training**: hiện mask chỉ dùng khi suy luận. Có thể áp mask vào
    logits ngay trong loss (cần mask hợp lệ theo từng mẫu).
-2. **MCTS**: dùng policy + value làm prior cho Monte Carlo Tree Search để tăng sức
-   mạnh khi suy luận (như AlphaZero).
-3. **Reinforcement learning (self-play)**: sau khi supervised ổn định, chuyển sang tự
-   chơi để vượt giới hạn dữ liệu con người.
-4. **Kiến trúc khác**: thay CNN bằng **GNN** (mỗi ô là một node) hoặc **Transformer**
+2. **Reinforcement learning (self-play)**: sau khi supervised + MCTS (PUCT) ổn định,
+   chuyển sang tự chơi kiểu AlphaZero để vượt trần dữ liệu con người.
+3. **Kiến trúc khác**: thay CNN bằng **GNN** (mỗi ô là một node) hoặc **Transformer**
    (64 ô là 64 token).
-5. **Mã hoá nước đi mở rộng**: dùng 4672 lớp kiểu AlphaZero (bao gồm phong cấp và
-   quân bắt) thay cho 4096 lớp hiện tại.
-6. **Dataset giá trị chất lượng cao**: tích hợp `Chess-Alpha-700K` (đánh giá của
-   Stockfish) để đầu value học tốt hơn.
+4. **Mã hoá bàn cờ & nước đi mở rộng**: bổ sung kênh nhập thành / *en passant* / lịch
+   sử 8 nước và dùng 4672 lớp kiểu AlphaZero (gồm phong cấp dưới Hậu) thay cho 4096 lớp.
+5. **Dataset giá trị chất lượng cao**: tích hợp `Chess-Alpha-700K` (đánh giá của
+   Stockfish) để đầu value học chính xác hơn cho MCTS.
 
 ---
 

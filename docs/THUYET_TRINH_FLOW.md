@@ -2,22 +2,10 @@
 
 > **Mục đích tài liệu:** giải thích từ A→Z cho người mới: dữ liệu lấy từ đâu, xử lý bằng gì, sau xử lý trông như thế nào, dùng mô hình nào để train/test, các thông số được tính bằng công thức gì, và đánh giá mô hình ra sao.
 >
-> **Số liệu trong tài liệu** lấy từ lần huấn luyện thật:
-> - Dữ liệu: `data/raw/lichess_2013-01.pgn.zst`
-> - Checkpoint: `checkpoints/best.pt` (epoch 8)
-> - Lịch sử: `outputs/history.json`
-> - Cấu hình: `configs/lichess.yaml`
->
-> Nếu bạn train lại với config khác, các con số sẽ thay đổi; **công thức và luồng thì giữ nguyên**.
-
-> **CẬP NHẬT 07/11/2026 — NÂNG DỮ LIỆU LÊN 100.000 VÁN:**
-> `configs/lichess.yaml` đã được nâng `max_games` từ 3.000 lên **100.000**.
-> File `lichess_2013-01.pgn.zst` thực tế chứa **121.332 ván**, trong đó
-> **101.347 ván** đạt Elo ≥ 1500. Với 100.000 ván, ước tính thu được
-> **~6,66 triệu thế cờ**, cần **~1,4 GB RAM** và **~11 phút** để parse PGN;
-> train 3 epoch trên CPU mất khoảng **7 giờ**. Các bảng kết quả bên dưới
-> vẫn là của lần chạy 3.000 ván trước đó; sau khi train lại với 100.000 ván,
-> các con số sẽ được cập nhật.
+> **Số liệu trong tài liệu** phản ánh **2 mốc thực nghiệm thật** của dự án:
+> - **Mốc Baseline (CPU):** `3.000` ván Lichess 2013-01 (`Elo ≥ 1500`), ResNet `64×6` (`985.479` tham số), 8 epochs → `Val Top-1 = 26,23%`, `Val Top-3 = 47,18%`, `Val Loss = 3,418`.
+> - **Mốc Chính thức hiện hành (Google Colab T4 GPU — `checkpoints/best.pt`):** `30.000` ván Lichess 2013-01 (`Elo ≥ 1600`, ~2 triệu thế cờ), ResNet `128×8` (**`2.913.927`** tham số), AMP FP16, `value_loss_weight = 1.0`, Epoch 4 → **`Val Top-1 = 37,52%`**, **`Val Top-3 = 62,92%`**, **`Val Loss = 3,104`**, **`Value MAE = 0,813`**.
+> - **Suy luận & Web hiện tại:** hỗ trợ 3 chế độ thuần Policy–Value (**Policy-only**, **Smart Lookahead 1-ply**, **MCTS PUCT** — không dùng Minimax/Alpha–Beta/bảng điểm quân), giao diện **5 màn hình** (**Play, Analyze, History + Replay, Train, Model**) chạy tại `http://127.0.0.1:8001`, đạt **29/29 pytest passed**.
 
 ---
 
@@ -25,27 +13,27 @@
 
 Dự án làm một mạng nơ-ron học cách chơi cờ vua từ **các ván cờ của con người**:
 
-1. Tải **3.000 ván** cờ thật từ Lichess (file nén ~17,8 MB).
+1. Tải bộ dữ liệu cờ thật từ Lichess (`lichess_2013-01.pgn.zst`, ~17,8 MB nén, 121.332 ván), lọc chất lượng Elo (**3.000 ván** cho baseline CPU; **30.000 ván Elo ≥ 1600** cho bản chính thức trên Colab T4 GPU).
 2. Dùng thư viện **python-chess** đọc từng ván, từng nước đi.
 3. Mỗi thế cờ trước khi đi được biến thành **một mẫu huấn luyện**:
    - Đầu vào: bàn cờ mã hoá thành tensor **15 × 8 × 8**.
    - Nhãn Policy: nước đi thật của con người, mã hoá thành số **0…4095**.
    - Nhãn Value: kết quả cuối ván theo góc nhìn bên đang đi: **+1 / 0 / −1**.
-4. Tổng cộng thu được **201.807 thế cờ**; chia **95% train / 5% validation theo ván**.
-5. Train mạng ResNet nhỏ **985.479 tham số** với **2 đầu ra**: Policy (4096 nước) và Value (1 giá trị).
-6. Kết quả trên tập validation: **top-1 = 26,23%**, **top-3 = 47,18%**, **Value MAE = 0,810**, **loss = 3,418**.
-7. Model được nạp vào backend FastAPI để giao diện React chơi cờ và phân tích thế cờ.
+4. Chia **95% train / 5% validation theo ván (`split_by_game`)** để chống Data Leakage, bật augmentation lật bàn + đổi màu.
+5. Train mạng ResNet Policy–Value 2 đầu ra (bản hiện hành: `128×8` — **2.913.927 tham số**, bản CPU nhẹ: `64×6` — **985.479 tham số**).
+6. Kết quả bản hiện hành (Colab T4 GPU · 30.000 ván · Epoch 4): **`Val Top-1 = 37,52%`**, **`Val Top-3 = 62,92%`**, **`Value MAE = 0,813`**, **`Val Loss = 3,104`** *(vượt xa baseline CPU `26,23% / 47,18%`)*.
+7. Tích hợp **Smart Lookahead (1-ply)** và **MCTS (PUCT) thuần Policy–Value** (thắng **100%** trước Random Bot), phục vụ qua backend FastAPI (`:8001`) và giao diện React **5 trang** (**Play, Analyze, History, Train, Model**).
 
-### 6 con số cần nhớ
+### 6 con số cần nhớ (Bản hiện hành vs Baseline CPU)
 
-| Con số | Ý nghĩa |
-|---:|---|
-| **3.000** | số ván cờ dùng để train |
-| **201.807** | số thế cờ (mẫu huấn luyện) |
-| **15 × 8 × 8** | kích thước tensor đầu vào |
-| **4.096** | số lớp đầu ra Policy (`64 ô đi × 64 ô đến`) |
-| **985.479** | số tham số của mô hình |
-| **26,23% / 47,18% / 0,810** | top-1 / top-3 / Value MAE trên validation |
+| Con số | Baseline CPU (`3k ván`) | Bản hiện hành Colab GPU (`30k ván`) |
+|---|---:|---:|
+| **Số ván train / lọc Elo** | 3.000 (`Elo ≥ 1500`) | **30.000** (`Elo ≥ 1600`) |
+| **Kích thước đầu vào / Policy** | `15 × 8 × 8` / `4.096` lớp | `15 × 8 × 8` / `4.096` lớp |
+| **Kiến trúc & tham số** | `64×6` · `985.479` | **`128×8` · `2.913.927`** |
+| **Val Top-1 / Val Top-3** | `26,23%` / `47,18%` | **`37,52%` / `62,92%`** |
+| **Val Loss / Value MAE** | `3,418` / `0,810` | **`3,104` / `0,813`** |
+| **Suy luận & Kiểm thử** | Policy-only · 21 test | **1-ply + MCTS PUCT · 29/29 test** |
 
 ---
 
@@ -777,9 +765,18 @@ loss = policy_loss + 0.5 × value_loss
 | 7 | 2,9301 | 3,4471 | 25,80% | 46,85% | 0,8235 |
 | 8 | 2,8350 | **3,4184** | **26,23%** | **47,18%** | **0,8101** |
 
-- Val loss giảm đều qua 8 epoch → `best.pt` là epoch 8.
-- Early stopping `patience = 3` không kích hoạt vì epoch nào val loss cũng cải thiện.
-- Train loss (2,8350) thấp hơn val loss (3,4184) → có dấu hiệu overfitting nhẹ, nhưng val vẫn đang giảm.
+- Val loss giảm đều qua 8 epoch → `best.pt` baseline là epoch 8 (`val_top1 = 26,23%`, `val_top3 = 47,18%`).
+
+#### Kết quả bản nâng cấp chính thức hiện hành (`checkpoints/best.pt` — Colab T4 GPU · 30.000 ván Elo ≥ 1600 · ResNet `128×8` · `2.913.927` tham số · `λ = 1.0`)
+
+| Epoch | Train loss | Val loss | Val policy | Val value | **Val top-1** | **Val top-3** | Val MAE |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 4,2077 | 3,5581 | 2,7187 | 0,8394 | 30,61% | 53,18% | 0,8360 |
+| 2 | 3,3636 | 3,3291 | 2,4822 | 0,8468 | 33,95% | 58,29% | 0,8349 |
+| 3 | 3,1801 | 3,1682 | 2,3684 | 0,7999 | 36,06% | 61,09% | 0,8156 |
+| **4** | **3,0626** | **3,1042** | **2,2845** | **0,8196** | **37,52%** | **62,92%** | **0,8135** |
+
+- Với bản GPU 30.000 ván (`128×8`), **`Val Top-1`** tăng lên **37,52%** (cao hơn gấp **~1.540 lần** ngẫu nhiên trên 4.096 lớp), **`Val Top-3`** đạt **62,92%**, perplexity Policy giảm xuống chỉ còn $\exp(2{,}2845) \approx \mathbf{9{,}8}$ nước, và hầu như **không có overfitting** (Train top-1 `37,33%` vs Val top-1 `37,52%`).
 
 ### 9.3. So sánh với baseline
 
@@ -895,26 +892,26 @@ Mô hình học train tốt hơn validation, nhưng mức chênh lệch chưa ng
 
 ## 10. BƯỚC 9 — SUY LUẬN VÀ CHƠI CỜ
 
-### 10.1. Luồng suy luận
+### 10.1. Luồng suy luận & 3 chế độ tìm kiếm thuần Policy–Value
+
+Hệ thống hiện hỗ trợ **3 chế độ suy luận thuần Deep Learning** (tuyệt đối **không dùng Minimax, không Alpha–Beta, không bảng điểm quân thủ công**):
+
+1. **`Policy only` (`lookahead=0, mcts=0`)**: 1 lượt forward → `masked_softmax` → chọn nước trực tiếp.
+2. **`Smart Lookahead 1-ply` (`lookahead=1`)**: bắt ngay chiếu hết 1 nước (`Rd8#`), né nước để đối thủ chiếu hết ngược, đánh giá batch top-10 ứng viên bằng **Value Head** rồi gộp điểm Policy + Value. Benchmark 10 ván vs Random đạt **10/10 thắng (100%)**.
+3. **`MCTS (PUCT)` (`mcts_simulations > 0`, `src/chess_ai/evaluation/mcts.py`)**: Tìm kiếm cây Monte Carlo kiểu AlphaZero (Selection theo `Q + c_puct * P * sqrt(N) / (1 + N_child)`, Expansion & Evaluation bằng chính Policy/Value Head, Backpropagation đảo dấu từng tầng) suy luận sâu 2–4 ply, giải chuẩn chiếu hết 2 nước (`Rd8+ Rxd8 Rxd8#`). Benchmark vs Random đạt **5/5 thắng (100%)**.
 
 ```text
-FEN / chess.Board
+FEN / chess.Board (+ last_move cho kênh 13–14)
    │
    │ board_to_tensor(board, last_move)
    ▼
-tensor (1, 15, 8, 8)
+tensor (1, 15, 8, 8) -> model(state) -> policy_logits + value
    │
-   │ model(state)
+   │ legal_moves_mask(board) + masked_softmax
    ▼
-policy_logits (1, 4096)  +  value (1, 1)
-   │
-   │ legal_moves_mask(board)  -> mask (1, 4096)
-   │ masked_softmax(logits, mask)
-   ▼
-probs (1, 4096)  — nước sai luật có xác suất = 0
-   │
-   ├── topk -> [(move, prob), ...] + value     (predict_top_moves)
-   └── argmax / sampling -> 1 nước đi          (PolicyValueEngine)
+   ├── Policy-only      -> argmax / temperature sampling
+   ├── 1-ply Lookahead  -> Mate-in-1 + tránh blunder + batch Value top-10
+   └── MCTS (PUCT)      -> N simulations (Selection -> Expand/Eval -> Backprop)
 ```
 
 ### 10.2. Công thức chọn nước theo temperature
@@ -979,14 +976,15 @@ python scripts/play.py --checkpoint checkpoints/best.pt --vs stockfish \
 
 ```text
 ┌──────────────────────┐        HTTP /api/*        ┌──────────────────────────┐
-│  React frontend      │  ───────────────────────►  │  FastAPI backend         │
-│  web/src/            │                            │  src/chess_ai/api/       │
+│  React frontend      │  ───────────────────────►  │  FastAPI backend (:8001) │
+│  web/src/ (5 trang)  │                            │  src/chess_ai/api/       │
 │                      │  ◄───────────────────────  │                          │
-│  - PlayPage          │        JSON                │  - ModelService          │
-│  - AnalyzePage       │                            │  - TrainingManager       │
-│  - TrainPage         │                            │  - PyTorch model         │
-│  - ModelPage         │                            │                          │
-└──────────────────────┘                            └──────────────────────────┘
+│  - PlayPage (MCTS)   │        JSON                │  - ModelService          │
+│  - AnalyzePage       │                            │  - GameHistoryStore      │
+│  - HistoryPage       │                            │  - TrainingManager       │
+│  - TrainPage         │                            │  - PyTorch model (2.91M) │
+│  - ModelPage         │                            └──────────────────────────┘
+└──────────────────────┘
 ```
 
 ### 11.2. Các endpoint chính
@@ -996,9 +994,11 @@ python scripts/play.py --checkpoint checkpoints/best.pt --vs stockfish \
 | GET | `/api/health` | kiểm tra server sống |
 | GET | `/api/model` | thông tin model đang nạp |
 | POST | `/api/model/load` | nạp checkpoint |
+| POST | `/api/model/reload` | nạp nóng lại `best.pt` |
 | GET | `/api/checkpoints` | liệt kê checkpoint |
 | POST | `/api/analyze` | top-k nước + value cho FEN |
-| POST | `/api/move` | AI chọn một nước để đi |
+| POST | `/api/move` | AI chọn nước (`temperature`, `last_move`, `lookahead`, `mcts_simulations`) |
+| GET / POST / DELETE | `/api/games` | lưu, liệt kê, xoá lịch sử các ván đấu (`outputs/games_history.json`) |
 | GET | `/api/dataset` | thông tin file PGN |
 | GET | `/api/history` | lịch sử train |
 | POST | `/api/train` | bắt đầu train nền |
@@ -1014,19 +1014,18 @@ Người chơi kéo quân
 chess.js kiểm tra luật phía client
    │
    ▼
-PlayPage gửi POST /api/move { fen, temperature }
+PlayPage gửi POST /api/move { fen, temperature, last_move, lookahead, mcts_simulations }
    │
    ▼
-ModelService -> PolicyValueEngine
-   │  board_to_tensor
-   │  model forward
-   │  mask nước hợp lệ
-   │  argmax hoặc sampling
+ModelService -> PolicyValueEngine (Policy / 1-ply / MCTS PUCT)
+   │  board_to_tensor (đủ 15 kênh gồm last_move)
+   │  model forward + mask nước hợp lệ
    ▼
 trả { uci, san, value }
    │
    ▼
 React áp nước đi, cập nhật bàn cờ + thanh đánh giá
+(khi kết thúc hoặc bấm Save -> POST /api/games lưu sang tab History để phát lại)
 ```
 
 ### 11.4. Luồng train trên web
@@ -1080,23 +1079,18 @@ Cập nhật thanh tiến độ + biểu đồ loss/top-1
 
 | Hạn chế | Giải thích |
 |---|---|
-| Chỉ học từ 3.000 ván | Dữ liệu nhỏ so với các dự án cờ vua thực thụ (hàng triệu ván) |
-| Mô hình nhỏ (~1 triệu tham số) | Chạy được trên CPU nhưng không thể mạnh như AlphaZero/Leela |
-| Không có MCTS | Khi chơi chỉ lấy trực tiếp từ Policy, không tìm kiếm trước |
-| Value học từ kết quả cuối ván | Nhãn nhiễu, đặc biệt ở khai cuộc/trung cuộc |
-| Chưa có test set riêng | Chỉ có train/validation; nên tách test để đánh giá khách quan hơn |
+| Value học từ kết quả cuối ván | Nhãn nhiễu (`Value MAE ≈ 0,81`), đặc biệt ở khai cuộc/trung cuộc |
+| Chưa có test set riêng | Chỉ có train/validation; nên tách test set độc lập để đánh giá khách quan hơn |
 | Phong cấp bị gộp | `e7e8q/r/b/n` dùng chung một index, mặc định giải mã thành Hậu |
-| Dữ liệu 2013 | Phân bố người chơi khác hiện nay |
+| Đầu vào 15 kênh tối giản | Chưa mã hoá quyền nhập thành, *en passant* và lịch sử 8 bước |
+| Học có giám sát thuần | Chưa có vòng tự đấu Reinforcement Learning (Self-Play) |
 
 ### 13.2. Hướng phát triển
 
-1. **Tăng dữ liệu**: dùng nhiều tháng Lichess hoặc hàng triệu ván.
-2. **Tăng mô hình**: 128–256 kênh, 10–20 residual block; dùng GPU.
-3. **Thêm MCTS**: dùng Policy + Value để dẫn hướng tìm kiếm như AlphaZero.
-4. **Distillation từ Stockfish**: dùng đánh giá của Stockfish làm nhãn Value/Policy thay vì kết quả ván.
-5. **Tách test set**: đánh giá công bằng hơn.
-6. **Data augmentation mạnh hơn**: xoay/đối xứng, nhiễu thế cờ.
-7. **Self-play / RL**: huấn luyện bằng tự chơi thay vì chỉ bắt chước người.
+1. **Self-play / Reinforcement Learning**: kết hợp với **MCTS (PUCT)** đã cài sẵn để tự đấu và vượt trần dữ liệu con người.
+2. **Distillation từ Stockfish**: dùng đánh giá Stockfish (`[%eval]` / `Chess-Alpha-700K`) làm nhãn Value để nhánh Value sắc bén hơn cho MCTS.
+3. **Mở rộng biểu diễn**: thêm kênh nhập thành, *en passant*, lịch sử nhiều nước và không gian 4.672 lớp chuẩn AlphaZero.
+4. **Tách test set độc lập** và tối ưu batching MCTS trên GPU.
 
 ---
 
@@ -1187,9 +1181,9 @@ Vì nhãn Value là kết quả cuối ván, không phải đánh giá của eng
 
 Không, vì khi suy luận code dùng `legal_moves_mask()` để đặt xác suất các nước sai luật bằng 0 trước khi chọn.
 
-### Q10. Vì sao không dùng MCTS?
+### Q10. Hệ thống có dùng Minimax, Alpha–Beta hay bảng điểm quân thủ công không? MCTS hoạt động ra sao?
 
-MCTS sẽ làm mô hình mạnh hơn nhưng phức tạp và chậm hơn nhiều, đặc biệt trên CPU. Đồ án ưu tiên pipeline gọn, dễ hiểu, chạy được trên máy cá nhân. MCTS là hướng phát triển tiếp theo.
+Không. Toàn bộ hệ thống **thuần Deep Learning (Policy–Value)**: không dùng Minimax, không Alpha–Beta, không bảng điểm quân thủ công. Khi suy luận, người dùng có thể chọn **Policy-only**, **Smart Lookahead 1-ply**, hoặc **MCTS (PUCT)** (`evaluation/mcts.py`) — trong đó MCTS dùng trực tiếp xác suất từ **Policy Head** để chọn nhánh đào sâu 2–4 ply và dùng **Value Head** để đánh giá nút lá.
 
 ---
 
@@ -1208,12 +1202,14 @@ MCTS sẽ làm mô hình mạnh hơn nhưng phức tạp và chậm hơn nhiều
 | Vòng train | `training/trainer.py :: Trainer.fit()` |
 | Loss/metrics | `training/trainer.py`, `training/metrics.py` |
 | Đánh giá | `training/trainer.py :: evaluate_model()` |
-| Suy luận | `evaluation/predict.py` |
-| Đấu với đối thủ | `evaluation/play.py` |
-| API | `api/app.py`, `api/service.py`, `api/training_manager.py` |
-| Giao diện | `web/src/pages/*`, `web/src/components/*` |
+| Suy luận & 1-ply | `evaluation/predict.py :: PolicyValueEngine` |
+| Tìm kiếm MCTS (PUCT) | `evaluation/mcts.py :: PolicyValueMCTS` |
+| Đấu với đối thủ | `evaluation/play.py`, `scripts/play.py` |
+| API & Lịch sử ván | `api/app.py`, `api/service.py`, `api/game_history.py`, `api/training_manager.py` |
+| Giao diện (5 trang) | `web/src/pages/{Play,Analyze,History,Train,Model}Page.tsx` |
+| Huấn luyện GPU | `train_colab.ipynb`, `train_kaggle.ipynb` |
 | Cấu hình | `configs/default.yaml`, `configs/lichess.yaml` |
 
 ---
 
-> **Kết luận ngắn gọn:** Dự án đi đúng một pipeline hoàn chỉnh: dữ liệu PGN thật → biểu diễn tensor 15×8×8 → mô hình Policy–Value 985.479 tham số → huấn luyện supervised với loss kết hợp → đánh giá bằng top-k và MAE → phục vụ qua web. Kết quả top-1 26,23% / top-3 47,18% là mức khởi đầu tốt cho một mô hình nhỏ train trên CPU, và còn nhiều dư địa phát triển ở phần dữ liệu, kích thước mô hình và tìm kiếm (MCTS).
+> **Kết luận ngắn gọn:** Dự án hoàn thiện trọn vẹn pipeline: dữ liệu Lichess PGN thật → biểu diễn tensor 15×8×8 → mô hình ResNet Policy–Value (`128×8`, **2.913.927** tham số train trên Colab T4 GPU) → đạt **`Val Top-1 = 37,52%`**, **`Val Top-3 = 62,92%`** → tích hợp **Smart Lookahead 1-ply** & **MCTS (PUCT)** thuần Deep Learning (thắng **100%** vs Random, **29/29** tests passed) → triển khai thành ứng dụng Web 5 phân hệ (**Play, Analyze, History + Replay, Train, Model**).

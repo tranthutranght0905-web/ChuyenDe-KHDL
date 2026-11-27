@@ -8,6 +8,7 @@ File chính:
 
 from __future__ import annotations
 
+from .mcts import PolicyValueMCTS
 from .play import (
     MatchResult,
     play_single_game,
@@ -26,6 +27,7 @@ from .predict import (
 __all__ = [
     "MatchResult",
     "PolicyValueEngine",
+    "PolicyValueMCTS",
     "load_model_from_checkpoint",
     "play_single_game",
     "play_vs_random",

@@ -94,6 +94,7 @@ def play_single_game(
     temperature: float = 0.0,
     max_plies: int = 300,
     lookahead: int = 0,
+    mcts_simulations: int = 0,
 ) -> Dict:
     """Chơi MỘT ván và trả về bản ghi kết quả.
 
@@ -115,7 +116,11 @@ def play_single_game(
         if board.turn == model_color:
             # Lượt của model.
             move = engine.select_move(
-                board, last_move=last_move, temperature=temperature, lookahead=lookahead
+                board,
+                last_move=last_move,
+                temperature=temperature,
+                lookahead=lookahead,
+                mcts_simulations=mcts_simulations,
             )
         else:
             # Lượt của đối thủ.
@@ -151,6 +156,7 @@ def run_match(
     max_plies: int = 300,
     start_as_white: bool = True,
     lookahead: int = 0,
+    mcts_simulations: int = 0,
     logger=None,
 ) -> MatchResult:
     """Chơi ``num_games`` ván, đổi màu luân phiên, rồi tổng hợp kết quả.
@@ -173,6 +179,7 @@ def run_match(
             temperature=temperature,
             max_plies=max_plies,
             lookahead=lookahead,
+            mcts_simulations=mcts_simulations,
         )
         record["game"] = game_index + 1
         record["model_color"] = "white" if model_color == chess.WHITE else "black"
@@ -205,6 +212,7 @@ def play_vs_random(
     temperature: float = 0.0,
     max_plies: int = 300,
     lookahead: int = 0,
+    mcts_simulations: int = 0,
     logger=None,
 ) -> MatchResult:
     """Chơi ``num_games`` ván với đối thủ ngẫu nhiên."""
@@ -216,6 +224,7 @@ def play_vs_random(
         temperature=temperature,
         max_plies=max_plies,
         lookahead=lookahead,
+        mcts_simulations=mcts_simulations,
         logger=logger,
     )
 
@@ -230,6 +239,7 @@ def play_vs_stockfish(
     temperature: float = 0.0,
     max_plies: int = 300,
     lookahead: int = 0,
+    mcts_simulations: int = 0,
     logger=None,
 ) -> MatchResult:
     """Chơi ``num_games`` ván với Stockfish ở sức mạnh giới hạn.
@@ -266,6 +276,7 @@ def play_vs_stockfish(
             temperature=temperature,
             max_plies=max_plies,
             lookahead=lookahead,
+            mcts_simulations=mcts_simulations,
             logger=logger,
         )
     finally:

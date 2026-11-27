@@ -30,11 +30,12 @@ import { api, type GameResult, type ModelInfo } from '../api'
 import { BoardPanel } from '../components/BoardPanel'
 import { EvalBar } from '../components/EvalBar'
 import { MoveList } from '../components/MoveList'
-import { Badge, Button, Card, SectionTitle, Spinner, Stat } from '../components/ui'
+import { Badge, Button, Card, SectionTitle, Spinner, Stat, cx } from '../components/ui'
 import { applyUci, gameStatus, inCheckSquare, tryMove } from '../lib/chess'
 import { describeValue, formatValue, whiteShare } from '../lib/format'
 
 type Color = 'white' | 'black'
+type SearchMode = 'policy' | 'lookahead' | 'mcts'
 
 export function PlayPage({ model }: { model: ModelInfo | null }) {
   // gameRef giữ đối tượng Chess "sống" giữa các lần render.
@@ -52,7 +53,8 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
   const [fen, setFen] = useState(gameRef.current.fen()) // FEN để vẽ bàn cờ
   const [playerColor, setPlayerColor] = useState<Color>('white') // người chơi cầm quân gì
   const [temperature, setTemperature] = useState(0.15) // độ "sáng tạo" khi AI chọn nước
-  const [lookahead, setLookahead] = useState(true) // bật Smart Lookahead 1-ply
+  const [searchMode, setSearchMode] = useState<SearchMode>('mcts') // chế độ suy luận (mặc định MCTS PUCT)
+  const [mctsSims, setMctsSims] = useState(64) // số lượt mô phỏng MCTS
   const [thinking, setThinking] = useState(false) // AI đang tính
   const [statusText, setStatusText] = useState(gameStatus(gameRef.current))
   const [evalState, setEvalState] = useState<{ value: number; turn: Color }>({ value: 0, turn: 'white' })
@@ -157,7 +159,8 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
     api
       .move(requestedFen, temperature, {
         lastMove: lastMoveUci,
-        lookahead: lookahead ? 1 : 0,
+        lookahead: searchMode === 'lookahead' ? 1 : 0,
+        mctsSimulations: searchMode === 'mcts' ? mctsSims : 0,
       })
       .then((res) => {
         if (gameRef.current.fen() !== requestedFen) return
@@ -172,7 +175,7 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
         setThinking(false)
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fen, playerColor, temperature, lookahead, resigned])
+  }, [fen, playerColor, temperature, searchMode, mctsSims, resigned])
 
   // Xử lý khi người chơi kéo quân.
   // Trả true -> react-chessboard giữ nước đi; false -> quân trở về chỗ cũ.
@@ -321,23 +324,71 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
             </div>
           </div>
 
-          {/* Công tắc bật/tắt Smart Lookahead 1-ply (Policy + Value + Mate-in-1). */}
-          <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2.5">
-            <input
-              type="checkbox"
-              checked={lookahead}
-              onChange={(e) => setLookahead(e.target.checked)}
-              className="mt-0.5 h-4 w-4 accent-brand-500"
-            />
-            <span className="flex-1">
-              <span className="block text-xs font-medium text-slate-200">
-                Smart Lookahead (1-ply)
+          {/* Chọn chế độ suy luận thuần Policy–Value: Policy-only / 1-ply / MCTS (PUCT). */}
+          <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.02] p-3">
+            <div className="mb-2 flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-200">Search mode</span>
+              <span className="font-mono text-[11px] text-brand-400">
+                {searchMode === 'mcts'
+                  ? `MCTS · ${mctsSims} sims`
+                  : searchMode === 'lookahead'
+                    ? '1-ply Lookahead'
+                    : 'Policy only'}
               </span>
-              <span className="block text-[11px] text-slate-500">
-                Combines Policy + Value head &amp; catches mate-in-1
-              </span>
-            </span>
-          </label>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'policy', label: 'Policy' },
+                  { id: 'lookahead', label: '1-ply' },
+                  { id: 'mcts', label: 'MCTS' },
+                ] as { id: SearchMode; label: string }[]
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSearchMode(item.id)}
+                  className={cx(
+                    'rounded-lg px-2 py-1.5 text-xs font-medium transition-colors',
+                    searchMode === item.id
+                      ? 'bg-brand-500/20 text-brand-300 ring-1 ring-inset ring-brand-500/40'
+                      : 'bg-white/5 text-slate-400 hover:bg-white/10 hover:text-slate-200',
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] text-slate-500">
+              {searchMode === 'mcts'
+                ? 'Pure Policy–Value MCTS (PUCT) searching 2–4 plies deep.'
+                : searchMode === 'lookahead'
+                  ? 'Evaluates top policy moves with Value head (1-ply) + mate-in-1.'
+                  : 'Single forward pass using Policy head only.'}
+            </p>
+            {searchMode === 'mcts' && (
+              <div className="mt-3">
+                <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <span className="text-slate-400">MCTS simulations</span>
+                  <span className="font-mono text-brand-400">{mctsSims}</span>
+                </div>
+                <input
+                  type="range"
+                  min={16}
+                  max={160}
+                  step={16}
+                  value={mctsSims}
+                  onChange={(e) => setMctsSims(Number(e.target.value))}
+                  className="w-full"
+                />
+                <div className="mt-0.5 flex justify-between text-[10px] text-slate-500">
+                  <span>16 (fast)</span>
+                  <span>64 (balanced)</span>
+                  <span>160 (deep)</span>
+                </div>
+              </div>
+            )}
+          </div>
         </Card>
 
         {/* Thẻ đánh giá thế cờ. */}

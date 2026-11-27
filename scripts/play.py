@@ -34,6 +34,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--games", type=int, default=10)
     parser.add_argument("--temperature", type=float, default=0.0, help="0 = greedy play")
     parser.add_argument("--lookahead", type=int, choices=[0, 1], default=1, help="0 = policy-only, 1 = smart 1-ply lookahead")
+    parser.add_argument("--mcts", type=int, default=0, help="MCTS PUCT simulations per move (0 = disabled, e.g. 64)")
     parser.add_argument("--max-plies", type=int, default=300)
     parser.add_argument("--device", default="auto")
     # Tuỳ chọn Stockfish
@@ -58,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.vs == "random":
         result = play_vs_random(
             engine, num_games=args.games, temperature=args.temperature,
-            max_plies=args.max_plies, lookahead=args.lookahead, logger=logger,
+            max_plies=args.max_plies, lookahead=args.lookahead,
+            mcts_simulations=args.mcts, logger=logger,
         )
     else:
         result = play_vs_stockfish(
@@ -71,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
             temperature=args.temperature,
             max_plies=args.max_plies,
             lookahead=args.lookahead,
+            mcts_simulations=args.mcts,
             logger=logger,
         )
 
