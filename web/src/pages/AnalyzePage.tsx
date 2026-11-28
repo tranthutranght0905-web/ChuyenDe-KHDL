@@ -16,7 +16,7 @@
 //   + thanh đánh giá + danh sách xác suất từng nước
 import { useEffect, useRef, useState } from 'react'
 import { Chess, validateFen, type Square } from 'chess.js'
-import { ClipboardCopy, ScanSearch } from 'lucide-react'
+import { ClipboardCopy, RotateCcw, ScanSearch } from 'lucide-react'
 
 import { api, type AnalyzeResponse, type ModelInfo } from '../api'
 import { BoardPanel, type BoardArrow } from '../components/BoardPanel'
@@ -129,6 +129,14 @@ export function AnalyzePage({
     sync()
   }
 
+  // Đặt lại bàn cờ về thế cờ ban đầu.
+  function resetBoard() {
+    gameRef.current = new Chess()
+    setError(null)
+    setLastMove(null)
+    sync()
+  }
+
   // Sao chép FEN hiện tại vào clipboard, hiện "Copied" trong 1,2 giây.
   function copyFen() {
     navigator.clipboard?.writeText(fen).then(() => {
@@ -185,6 +193,9 @@ export function AnalyzePage({
           <Button onClick={loadFen}>Load</Button>
           <Button variant="ghost" onClick={copyFen}>
             <ClipboardCopy size={14} /> {copied ? 'Copied' : 'Copy'}
+          </Button>
+          <Button variant="ghost" onClick={resetBoard}>
+            <RotateCcw size={14} /> Reset
           </Button>
         </div>
         {error && (
