@@ -52,9 +52,9 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
   // --- State hiển thị ------------------------------------------------------
   const [fen, setFen] = useState(gameRef.current.fen()) // FEN để vẽ bàn cờ
   const [playerColor, setPlayerColor] = useState<Color>('white') // người chơi cầm quân gì
-  const [temperature, setTemperature] = useState(0.15) // độ "sáng tạo" khi AI chọn nước
-  const [searchMode, setSearchMode] = useState<SearchMode>('mcts') // chế độ suy luận (mặc định MCTS PUCT)
-  const [mctsSims, setMctsSims] = useState(64) // số lượt mô phỏng MCTS
+  const [temperature, setTemperature] = useState(0) // 0 = mạnh nhất tuyệt đối (greedy)
+  const [searchMode, setSearchMode] = useState<SearchMode>('mcts') // chế độ suy luận (mặc định Batched MCTS)
+  const [mctsSims, setMctsSims] = useState(800) // mặc định mức cao nhất (800 simulations)
   const [thinking, setThinking] = useState(false) // AI đang tính
   const [statusText, setStatusText] = useState(gameStatus(gameRef.current))
   const [evalState, setEvalState] = useState<{ value: number; turn: Color }>({ value: 0, turn: 'white' })
@@ -361,7 +361,7 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
             </div>
             <p className="mt-2 text-[11px] text-slate-500">
               {searchMode === 'mcts'
-                ? 'Pure Policy–Value MCTS (PUCT) searching 2–4 plies deep.'
+                ? 'Batched AlphaZero MCTS (PUCT + FPU + Mate Solver + Tree Reuse).'
                 : searchMode === 'lookahead'
                   ? 'Evaluates top policy moves with Value head (1-ply) + mate-in-1.'
                   : 'Single forward pass using Policy head only.'}
@@ -375,7 +375,7 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
                 <input
                   type="range"
                   min={16}
-                  max={160}
+                  max={800}
                   step={16}
                   value={mctsSims}
                   onChange={(e) => setMctsSims(Number(e.target.value))}
@@ -383,8 +383,8 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
                 />
                 <div className="mt-0.5 flex justify-between text-[10px] text-slate-500">
                   <span>16 (fast)</span>
-                  <span>64 (balanced)</span>
-                  <span>160 (deep)</span>
+                  <span>256 (strong)</span>
+                  <span>800 (max)</span>
                 </div>
               </div>
             )}

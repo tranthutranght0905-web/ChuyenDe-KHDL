@@ -1,32 +1,46 @@
-"""Tìm kiếm cây Monte Carlo (MCTS — PUCT) thuần Policy–Value theo kiểu AlphaZero.
+"""Tìm kiếm cây Monte Carlo (Batched MCTS — PUCT) thuần Policy–Value chuẩn AlphaZero / Lc0.
 
 ================================================================================
-NGUYÊN LÝ HOẠT ĐỘNG (KHÔNG MINIMAX, KHÔNG ALPHA-BETA, KHÔNG HEURISTIC THỦ CÔNG)
+NGUYÊN LÝ HOẠT ĐỘNG (100% THUẦN POLICY–VALUE — KHÔNG MINIMAX, KHÔNG ALPHA-BETA)
 ================================================================================
 MCTS chỉ sử dụng duy nhất 2 đầu ra của mạng ``ChessPolicyValueNet`` kết hợp luật
 kết thúc ván của ``python-chess``:
     - Policy Head P(s, a): dẫn đường chọn nhánh tiềm năng để mở rộng.
     - Value  Head v(s)   : đánh giá thế cờ lá trong [-1, 1] theo bên đang đi.
 
-Mỗi lượt mô phỏng (simulation) thực hiện 4 bước:
-    1. Selection       : đi từ gốc xuống lá theo công thức PUCT:
-                         score(s, a) = Q(s, a) + c_puct * P(s, a) * sqrt(N(s)) / (1 + N(s, a))
-    2. Expansion       : tại lá chưa mở, gọi mạng Policy–Value lấy prior P(s, a)
-                         cho các nước hợp lệ và tạo nút con.
-    3. Evaluation      : lấy giá trị v(s) từ Value Head (hoặc -1 / 0 nếu lá là
-                         trạng thái chiếu bí / hoà thực tế).
-    4. Backpropagation : cộng dồn giá trị ngược lên gốc (đảo dấu ở mỗi tầng)
-                         để cập nhật số lượt thăm N và giá trị trung bình Q.
+CÁC KỸ THUẬT NÂNG CAO CHUẨN ALPHAZERO / LEELA CHESS ZERO (LC0):
+    1. Batched Neural Net Evaluation + Virtual Loss:
+       Gom nhiều lá (``batch_size``) chạy 1 lượt forward GPU/CPU duy nhất, dùng
+       Virtual Loss để các đường đi trong cùng batch phân tán sang nhiều nhánh
+       khác nhau thay vì dồn vào cùng một lá.
+    2. First Play Urgency (FPU Reduction — chuẩn Lc0 / KataGo):
+       Các nút con chưa thăm được gán ``Q_fpu = Q_parent - fpu_reduction * sqrt(Σ P_visited)``
+       thay vì 0.0 cứng, giúp tránh lãng phí mô phỏng vào nước yếu.
+    3. Dynamic c_puct Scaling (chuẩn bài báo AlphaZero):
+       ``c_puct(s) = log((1 + N(s) + c_base) / c_base) + c_init`` giúp độ khám phá
+       co giãn mượt ở số lượt mô phỏng lớn (400–2000 sims).
+    4. Exact Proven Win / Proven Loss Solver Backup:
+       Lan truyền ngược trạng thái thắng/thua chắc chắn theo luật cờ (chiếu hết
+       bắt buộc 1, 2, 3+ nước) để chọn ngay đòn chiếu bí bắt buộc và loại bỏ nước
+       tự sát mà không cần heuristic thủ công.
+    5. Cross-Move Tree Reuse + Persistent LRU Evaluation Cache:
+       Tái sử dụng nhánh cây MCTS từ nước đi trước (AI đi m1 → đối thủ đáp m2)
+       và lưu cache LRU các thế cờ đã đánh giá qua nhiều nước đi liên tiếp.
 
 Quy ước dấu của ``_MCTSNode``:
-    ``value_sum`` lưu tổng giá trị theo góc nhìn của NGƯỜI VỪA ĐI NƯỚC DẪN VÀO
-    NÚT ĐÓ (tức nút cha). Nhờ vậy công thức PUCT tại nút cha chỉ cần dùng trực
-    tiếp ``child.q_value`` mà không cần đảo dấu lại.
+    - ``value_sum`` / ``q_value`` và ``proven`` đều lưu theo góc nhìn của
+      NGƯỜI VỪA ĐI NƯỚC DẪN VÀO NÚT ĐÓ (tức nút cha).
+      * ``proven ==  1``: nút cha thắng bắt buộc khi chọn nước đi vào nút này.
+      * ``proven == -1``: nút cha thua bắt buộc khi chọn nước đi vào nút này.
+      * ``proven ==  0``: chưa chứng minh xong.
+    - ``raw_value`` lưu đánh giá mạng v(s) theo góc nhìn BÊN ĐANG ĐI tại nút đó.
 """
 
 from __future__ import annotations
 
 import math
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
@@ -46,8 +60,13 @@ class _MCTSNode:
     prior: float
     visit_count: int = 0
     value_sum: float = 0.0
+    in_flight: int = 0
+    raw_value: float = 0.0
     children: Dict[chess.Move, "_MCTSNode"] = field(default_factory=dict)
     expanded: bool = False
+    all_legal_expanded: bool = False
+    terminal_value: Optional[float] = None  # Giá trị theo góc nhìn bên đi tại nút này
+    proven: int = 0  # +1: cha thắng chắc, -1: cha thua chắc, 0: chưa chứng minh
 
     @property
     def q_value(self) -> float:
@@ -57,32 +76,91 @@ class _MCTSNode:
         return self.value_sum / self.visit_count
 
 
+class _LRUEvalCache:
+    """Bộ nhớ đệm LRU có giới hạn kích thước cho kết quả forward Policy–Value."""
+
+    def __init__(self, max_size: int = 8192) -> None:
+        self.max_size = max(0, int(max_size))
+        self._data: "OrderedDict[Tuple[str, str], Tuple[torch.Tensor, float]]" = OrderedDict()
+
+    def get(self, key: Tuple[str, str]) -> Optional[Tuple[torch.Tensor, float]]:
+        if self.max_size <= 0:
+            return None
+        val = self._data.get(key)
+        if val is not None:
+            self._data.move_to_end(key)
+        return val
+
+    def put(self, key: Tuple[str, str], value: Tuple[torch.Tensor, float]) -> None:
+        if self.max_size <= 0:
+            return
+        if key in self._data:
+            self._data.move_to_end(key)
+            self._data[key] = value
+            return
+        self._data[key] = value
+        if len(self._data) > self.max_size:
+            self._data.popitem(last=False)
+
+    def clear(self) -> None:
+        self._data.clear()
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+
 class PolicyValueMCTS:
-    """Bộ tìm kiếm MCTS (PUCT) thuần Policy–Value kiểu AlphaZero."""
+    """Bộ tìm kiếm Batched MCTS (PUCT + Virtual Loss + FPU + Solver + Tree Reuse)."""
 
     def __init__(
         self,
         engine: "PolicyValueEngine",
         num_simulations: int = 64,
         c_puct: float = 1.5,
-        max_children: int = 24,
+        c_puct_base: float = 19652.0,
+        max_children: int = 32,
         dirichlet_alpha: float = 0.3,
         dirichlet_epsilon: float = 0.25,
+        batch_size: int = 16,
+        virtual_loss: float = 1.0,
+        fpu_reduction: float = 0.25,
+        reuse_tree: bool = True,
+        cache_size: int = 8192,
     ) -> None:
         self.engine = engine
         self.num_simulations = max(1, int(num_simulations))
         self.c_puct = float(c_puct)
+        self.c_puct_base = float(c_puct_base)
         self.max_children = max(1, int(max_children))
         self.dirichlet_alpha = float(dirichlet_alpha)
         self.dirichlet_epsilon = float(dirichlet_epsilon)
+        self.batch_size = max(1, int(batch_size))
+        self.virtual_loss = float(virtual_loss)
+        self.fpu_reduction = float(fpu_reduction)
+        self.reuse_tree = bool(reuse_tree)
+
+        # Persistent LRU evaluation cache (tái dùng xuyên suốt các nước đi trong ván).
+        self._eval_cache = _LRUEvalCache(max_size=cache_size)
+
+        # Trạng thái phục vụ Cross-Move Tree Reuse.
+        self._last_root: Optional[_MCTSNode] = None
+        self._last_root_board: Optional[chess.Board] = None
+        self._last_root_epd: Optional[str] = None
+        self._last_chosen_move: Optional[chess.Move] = None
+
+    def reset_cache(self) -> None:
+        """Xoá sạch cây MCTS và bộ nhớ đệm (khi bắt đầu ván mới hoặc đổi model)."""
+        self._eval_cache.clear()
+        self._last_root = None
+        self._last_root_board = None
+        self._last_root_epd = None
+        self._last_chosen_move = None
 
     def _apply_dirichlet_noise(self, root: _MCTSNode) -> None:
         """Thêm nhiễu Dirichlet vào prior tại nút gốc (chuẩn AlphaZero Self-Play).
 
         Công thức:
             P'(s, a) = (1 - eps) * P(s, a) + eps * eta_a,   eta ~ Dir(alpha)
-
-        Giúp AI không đi lặp lại đúng một vài khai cuộc khi tự chơi (self-play).
         """
 
         n_children = len(root.children)
@@ -95,18 +173,61 @@ class PolicyValueMCTS:
         for child, eta in zip(root.children.values(), noise):
             child.prior = (1.0 - eps) * child.prior + eps * float(eta)
 
-    def _select_child(self, node: _MCTSNode) -> Tuple[chess.Move, _MCTSNode]:
-        """Bước 1 (Selection): chọn nước con tối đa hoá công thức PUCT."""
+    def _dynamic_c_puct(self, total_visits: int) -> float:
+        """Hệ số khám phá PUCT động chuẩn AlphaZero."""
+        return math.log((1.0 + total_visits + self.c_puct_base) / self.c_puct_base) + self.c_puct
 
-        sqrt_parent = math.sqrt(max(1, node.visit_count))
+    def _select_child(
+        self,
+        node: _MCTSNode,
+        is_root: bool = False,
+        disable_fpu: bool = False,
+    ) -> Tuple[chess.Move, _MCTSNode]:
+        """Bước 1 (Selection): chọn nước con tối đa hoá PUCT (kèm FPU + Virtual Loss)."""
+
+        total_n = node.visit_count + node.in_flight
+        sqrt_parent = math.sqrt(max(1, total_n))
+        c_puct = self._dynamic_c_puct(total_n)
+
+        # Tính FPU (First Play Urgency) từ giá trị nút cha theo góc nhìn bên đang đi tại `node`.
+        parent_player_q = -node.q_value if node.visit_count > 0 else node.raw_value
+        if disable_fpu or self.fpu_reduction <= 0.0:
+            fpu_value = parent_player_q
+        else:
+            visited_prior = 0.0
+            for child in node.children.values():
+                if (child.visit_count + child.in_flight) > 0:
+                    visited_prior += child.prior
+            fpu_value = parent_player_q - self.fpu_reduction * math.sqrt(max(0.0, visited_prior))
+            if fpu_value < -1.0:
+                fpu_value = -1.0
+            elif fpu_value > 1.0:
+                fpu_value = 1.0
+
+        # Kiểm tra xem có nhánh nào chưa thua chắc không để tránh phí mô phỏng vào nước tự sát.
+        has_non_losing = any(c.proven != -1 for c in node.children.values())
+
         best_score = -float("inf")
         best_move: Optional[chess.Move] = None
         best_child: Optional[_MCTSNode] = None
 
         for move, child in node.children.items():
-            # Q(s, a) + c_puct * P(s, a) * sqrt(N(s)) / (1 + N(s, a))
-            u = self.c_puct * child.prior * sqrt_parent / (1.0 + child.visit_count)
-            score = child.q_value + u
+            # Nếu có nhánh thắng chắc (forced mate) -> ưu tiên tuyệt đối.
+            if child.proven == 1:
+                return move, child
+
+            n_eff = child.visit_count + child.in_flight
+            if n_eff > 0:
+                q = (child.value_sum - self.virtual_loss * child.in_flight) / n_eff
+            else:
+                q = fpu_value
+
+            # Phạt nặng nước đã chứng minh thua chắc nếu vẫn còn nước sống.
+            if child.proven == -1 and has_non_losing:
+                q = -2.0
+
+            u = c_puct * child.prior * sqrt_parent / (1.0 + n_eff)
+            score = q + u
             if score > best_score:
                 best_score = score
                 best_move = move
@@ -115,38 +236,18 @@ class PolicyValueMCTS:
         assert best_move is not None and best_child is not None
         return best_move, best_child
 
-    def _expand_and_evaluate(
+    def _populate_children(
         self,
         node: _MCTSNode,
         board: chess.Board,
-        last_move: Optional[chess.Move],
-        eval_cache: Dict[Tuple[str, str], Tuple[torch.Tensor, float]],
-        is_root: bool = False,
+        probs: torch.Tensor,
+        value: float,
     ) -> float:
-        """Bước 2 & 3 (Expansion + Evaluation).
+        """Gán danh sách nút con từ phân phối Policy ``probs`` cho ``node``."""
 
-        Trả về ``leaf_value`` trong ``[-1, 1]`` theo góc nhìn BÊN ĐANG ĐI tại
-        ``board`` (lá hiện tại).
-        """
-
-        # Nếu là trạng thái kết thúc thực tế -> dùng đúng kết quả luật cờ.
-        if board.is_game_over(claim_draw=True):
-            return -1.0 if board.is_checkmate() else 0.0
-
-        # Nếu bên sắp đi tại lá bên trong cây có nước chiếu hết ngay -> thắng +1.0.
-        if not is_root:
-            mate_move = _find_mate_in_one_fast(board)
-            if mate_move is not None:
-                return 1.0
-
-        # Kiểm tra cache trong cùng lần tìm kiếm để tránh gọi mạng lặp lại.
-        cache_key = (board.epd(), last_move.uci() if last_move is not None else "")
-        cached = eval_cache.get(cache_key)
-        if cached is None:
-            probs, value = self.engine.evaluate(board, last_move=last_move, use_mask=True)
-            eval_cache[cache_key] = (probs, value)
-        else:
-            probs, value = cached
+        node.raw_value = float(value)
+        if node.expanded:
+            return float(value)
 
         # Lấy danh sách nước hợp lệ kèm xác suất tiên nghiệm từ Policy Head.
         # Khi có phong cấp, ưu tiên phong Hậu nếu nhiều quân phong cấp trùng index.
@@ -162,10 +263,14 @@ class PolicyValueMCTS:
             seen_pairs[pair] = len(scored_moves)
             scored_moves.append((move, prior))
 
+        total_legal = len(scored_moves)
         # Giữ top max_children nước theo Policy prior để cây gọn và sâu hơn.
-        if len(scored_moves) > self.max_children:
+        if total_legal > self.max_children:
             scored_moves.sort(key=lambda item: item[1], reverse=True)
             scored_moves = scored_moves[: self.max_children]
+            node.all_legal_expanded = False
+        else:
+            node.all_legal_expanded = True
 
         prior_sum = sum(p for _, p in scored_moves)
         if prior_sum <= 0.0:
@@ -179,33 +284,161 @@ class PolicyValueMCTS:
         node.expanded = True
         return float(value)
 
+    def _check_terminal(
+        self,
+        node: _MCTSNode,
+        board: chess.Board,
+        is_root: bool = False,
+    ) -> Optional[float]:
+        """Kiểm tra trạng thái kết thúc hoặc Mate-in-1 (có cache ngay trên nút)."""
+
+        if node.terminal_value is not None:
+            return node.terminal_value
+
+        if board.is_game_over(claim_draw=True):
+            if board.is_checkmate():
+                node.terminal_value = -1.0
+                node.proven = 1  # Nút cha vừa chiếu hết -> cha thắng chắc!
+            else:
+                node.terminal_value = 0.0
+            return node.terminal_value
+
+        if not is_root:
+            mate_move = _find_mate_in_one_fast(board)
+            if mate_move is not None:
+                node.terminal_value = 1.0
+                node.proven = -1  # Bên đi tại nút này chiếu bí ngay -> nút cha thua chắc!
+                return 1.0
+
+        return None
+
+    def _expand_root(
+        self,
+        root: _MCTSNode,
+        board: chess.Board,
+        last_move: Optional[chess.Move],
+    ) -> float:
+        """Mở rộng nút gốc (tận dụng cache nếu có)."""
+
+        term = self._check_terminal(root, board, is_root=True)
+        if term is not None:
+            return term
+
+        if root.expanded and root.children:
+            return root.raw_value
+
+        cache_key = (board.epd(), last_move.uci() if last_move is not None else "")
+        cached = self._eval_cache.get(cache_key)
+        if cached is None:
+            probs, value = self.engine.evaluate(board, last_move=last_move, use_mask=True)
+            self._eval_cache.put(cache_key, (probs, value))
+        else:
+            probs, value = cached
+
+        return self._populate_children(root, board, probs, value)
+
+    def _update_proven(self, node: _MCTSNode) -> None:
+        """Lan truyền chứng minh thắng/thua chính xác (Exact Mate Solver Backup)."""
+
+        if not node.expanded or not node.children:
+            return
+
+        # Nếu tồn tại ít nhất 1 nước con làm bên hiện tại thắng chắc (child.proven == 1),
+        # thì nước đi của cha dẫn vào `node` là thua chắc (node.proven = -1).
+        all_losing = True
+        for child in node.children.values():
+            if child.proven == 1:
+                node.proven = -1
+                return
+            if child.proven != -1:
+                all_losing = False
+
+        # Chỉ kết luận `node` thua chắc (tức cha thắng chắc) khi MỌI nước hợp lệ đã mở đều thua.
+        if all_losing and node.all_legal_expanded:
+            node.proven = 1
+
     def _backpropagate(self, path: List[_MCTSNode], leaf_value: float) -> None:
-        """Bước 4 (Backpropagation): cập nhật ngược từ lá lên gốc, đảo dấu từng tầng."""
+        """Bước 4 (Backpropagation): cập nhật ngược N, W và trạng thái proven từ lá lên gốc."""
 
         # leaf_value theo góc nhìn bên sắp đi ở nút lá -> đảo dấu thành góc nhìn cha của lá.
         value = -leaf_value
-        for node in reversed(path):
+        for idx in range(len(path) - 1, -1, -1):
+            node = path[idx]
             node.visit_count += 1
             node.value_sum += value
+            if idx < len(path) - 1:
+                self._update_proven(node)
             value = -value
+
+    def _try_reuse_subtree(
+        self,
+        board: chess.Board,
+        last_move: Optional[chess.Move],
+    ) -> Optional[_MCTSNode]:
+        """Thử tái sử dụng nhánh cây từ lượt tìm kiếm trước (0, 1 hoặc 2 ply sau)."""
+
+        if (
+            not self.reuse_tree
+            or self._last_root is None
+            or self._last_root_board is None
+            or self._last_root_epd is None
+        ):
+            return None
+
+        target_epd = board.epd()
+        if target_epd == self._last_root_epd:
+            return self._last_root
+
+        # Trường hợp 1-ply: đối thủ hoặc chính ta vừa đi `last_move` từ `_last_root`.
+        if last_move is not None and last_move in self._last_root.children:
+            probe = self._last_root_board.copy(stack=False)
+            if probe.is_legal(last_move):
+                probe.push(last_move)
+                if probe.epd() == target_epd:
+                    return self._last_root.children[last_move]
+
+        # Trường hợp 2-ply (phổ biến nhất): AI vừa đi `_last_chosen_move`, đối thủ đáp `last_move`.
+        m1 = self._last_chosen_move
+        if (
+            m1 is not None
+            and last_move is not None
+            and m1 in self._last_root.children
+        ):
+            mid_node = self._last_root.children[m1]
+            if last_move in mid_node.children:
+                probe = self._last_root_board.copy(stack=False)
+                if probe.is_legal(m1):
+                    probe.push(m1)
+                    if probe.is_legal(last_move):
+                        probe.push(last_move)
+                        if probe.epd() == target_epd:
+                            return mid_node.children[last_move]
+
+        return None
 
     def search(
         self,
         board: chess.Board,
         last_move: Optional[chess.Move] = None,
         add_noise: bool = False,
+        stop_on_proven_win: bool = False,
+        max_time_sec: Optional[float] = None,
     ) -> Tuple[Dict[chess.Move, _MCTSNode], float]:
-        """Chạy ``num_simulations`` lượt MCTS từ ``board`` và trả về ``(children, root_eval)``.
+        """Chạy ``num_simulations`` lượt Batched MCTS từ ``board`` và trả về ``(children, root_eval)``.
 
-        Khi ``add_noise=True`` (dùng trong AlphaZero Self-Play), nhiễu Dirichlet được
-        trộn vào prior của nút gốc ngay sau khi mở rộng để tăng độ khám phá.
+        Khi ``add_noise=True`` (dùng trong AlphaZero Self-Play), luôn tạo cây mới và
+        trộn nhiễu Dirichlet vào prior tại nút gốc để tăng khám phá.
         """
 
-        root = _MCTSNode(prior=1.0)
-        eval_cache: Dict[Tuple[str, str], Tuple[torch.Tensor, float]] = {}
+        reused: Optional[_MCTSNode] = None
+        if not add_noise:
+            reused = self._try_reuse_subtree(board, last_move)
+
+        root = reused if reused is not None else _MCTSNode(prior=1.0)
+        root.proven = 0  # Không dùng trạng thái proven cũ ở tầng gốc nếu tái sử dụng.
 
         # Mở rộng nút gốc trước.
-        root_eval = self._expand_and_evaluate(root, board, last_move, eval_cache, is_root=True)
+        root_eval = self._expand_root(root, board, last_move)
         if not root.children:
             return {}, root_eval
 
@@ -215,30 +448,174 @@ class PolicyValueMCTS:
         # Nếu có duy nhất 1 nước hợp lệ -> không cần chạy mô phỏng.
         if len(root.children) == 1:
             only_move = next(iter(root.children))
-            root.children[only_move].visit_count = 1
-            root.children[only_move].value_sum = root_eval
+            if root.children[only_move].visit_count == 0:
+                root.children[only_move].visit_count = 1
+                root.children[only_move].value_sum = root_eval
+            self._save_root_state(root, board, only_move)
             return root.children, root_eval
 
-        for _ in range(self.num_simulations):
-            sim_board = board.copy(stack=True)
-            node = root
-            path: List[_MCTSNode] = [root]
-            cur_last_move = last_move
+        sims_done = 0
+        effective_batch = min(self.batch_size, self.num_simulations)
+        use_batch_eval = hasattr(self.engine, "evaluate_batch")
+        deadline = (time.perf_counter() + max_time_sec) if (max_time_sec is not None and max_time_sec > 0) else None
 
-            # 1) Selection: đi sâu tới lá chưa mở hoặc thế cờ kết thúc.
-            while node.expanded and node.children:
-                move, node = self._select_child(node)
-                sim_board.push(move)
-                cur_last_move = move
-                path.append(node)
+        while sims_done < self.num_simulations:
+            # Giới hạn thời gian suy nghĩ tối đa (Time Budget chuẩn engine cờ vua) sau ít nhất 1 batch.
+            if deadline is not None and sims_done > 0 and time.perf_counter() >= deadline:
+                break
 
-            # 2 & 3) Expansion + Evaluation bằng mạng Policy–Value.
-            leaf_value = self._expand_and_evaluate(node, sim_board, cur_last_move, eval_cache)
+            # Nếu đã tìm ra nước chiếu bí bắt buộc ở gốc -> dừng sớm ngay (khi cho phép).
+            if stop_on_proven_win and any(c.proven == 1 for c in root.children.values()):
+                break
 
-            # 4) Backpropagation lên toàn bộ đường đi.
-            self._backpropagate(path, leaf_value)
+            # Dừng sớm toán học (chuẩn Lc0/KataGo): khi nước dẫn đầu chắc chắn không thể bị
+            # vượt qua dù toàn bộ lượt mô phỏng còn lại dồn hết cho nước thứ 2 -> không mất chất lượng.
+            if stop_on_proven_win and sims_done >= max(64, self.num_simulations // 3):
+                remaining = self.num_simulations - sims_done
+                top1_v = 0
+                top2_v = 0
+                for c in root.children.values():
+                    v = c.visit_count
+                    if v >= top1_v:
+                        top2_v = top1_v
+                        top1_v = v
+                    elif v > top2_v:
+                        top2_v = v
+                if top1_v > top2_v + remaining:
+                    break
+
+            cur_batch = min(effective_batch, self.num_simulations - sims_done)
+
+            # Danh sách các lá cần xử lý trong batch hiện tại:
+            # (path, sim_board, cur_last_move, terminal_or_None)
+            pending: List[Tuple[List[_MCTSNode], chess.Board, Optional[chess.Move], Optional[float]]] = []
+            # Gom các lá chưa có trong LRU cache để gọi evaluate_batch 1 lần duy nhất.
+            to_eval_keys: Dict[Tuple[str, str], Tuple[chess.Board, Optional[chess.Move]]] = {}
+
+            for _ in range(cur_batch):
+                sim_board = board.copy(stack=True)
+                node = root
+                path: List[_MCTSNode] = [root]
+                cur_last_move = last_move
+
+                # 1) Selection: đi sâu tới lá chưa mở hoặc thế cờ kết thúc.
+                while node.expanded and node.children and node.terminal_value is None:
+                    move, node = self._select_child(
+                        node,
+                        is_root=(len(path) == 1),
+                        disable_fpu=(add_noise and len(path) == 1),
+                    )
+                    sim_board.push(move)
+                    cur_last_move = move
+                    path.append(node)
+
+                # Áp dụng Virtual Loss lên toàn bộ đường đi (trừ gốc) để phân tán batch.
+                for p_node in path[1:]:
+                    p_node.in_flight += 1
+
+                term = self._check_terminal(node, sim_board, is_root=(len(path) == 1))
+                pending.append((path, sim_board, cur_last_move, term))
+
+                if term is None:
+                    cache_key = (
+                        sim_board.epd(),
+                        cur_last_move.uci() if cur_last_move is not None else "",
+                    )
+                    if self._eval_cache.get(cache_key) is None and cache_key not in to_eval_keys:
+                        to_eval_keys[cache_key] = (sim_board, cur_last_move)
+
+            # 2) Batched Neural Network Evaluation cho mọi lá mới chưa có trong cache.
+            if to_eval_keys:
+                keys_list = list(to_eval_keys.keys())
+                boards_list = [to_eval_keys[k][0] for k in keys_list]
+                lms_list = [to_eval_keys[k][1] for k in keys_list]
+
+                if use_batch_eval and len(boards_list) > 1:
+                    batch_results = self.engine.evaluate_batch(
+                        boards_list, last_moves=lms_list, use_mask=True
+                    )
+                else:
+                    batch_results = [
+                        self.engine.evaluate(b, last_move=lm, use_mask=True)
+                        for b, lm in zip(boards_list, lms_list)
+                    ]
+
+                for k, res in zip(keys_list, batch_results):
+                    self._eval_cache.put(k, res)
+
+            # 3 & 4) Gỡ Virtual Loss, mở rộng lá mới và Backpropagation.
+            for path, sim_board, cur_last_move, term in pending:
+                for p_node in path[1:]:
+                    p_node.in_flight -= 1
+
+                leaf = path[-1]
+                if term is not None:
+                    leaf_value = term
+                else:
+                    cache_key = (
+                        sim_board.epd(),
+                        cur_last_move.uci() if cur_last_move is not None else "",
+                    )
+                    cached = self._eval_cache.get(cache_key)
+                    if cached is None:
+                        probs, value = self.engine.evaluate(
+                            sim_board, last_move=cur_last_move, use_mask=True
+                        )
+                        self._eval_cache.put(cache_key, (probs, value))
+                    else:
+                        probs, value = cached
+                    leaf_value = self._populate_children(leaf, sim_board, probs, value)
+
+                self._backpropagate(path, leaf_value)
+
+            sims_done += cur_batch
+
+        if not add_noise:
+            self._save_root_state(root, board, None)
 
         return root.children, root_eval
+
+    def _save_root_state(
+        self,
+        root: _MCTSNode,
+        board: chess.Board,
+        chosen_move: Optional[chess.Move],
+    ) -> None:
+        if not self.reuse_tree:
+            return
+        self._last_root = root
+        self._last_root_board = board.copy(stack=False)
+        self._last_root_epd = board.epd()
+        self._last_chosen_move = chosen_move
+
+    def _pick_best_greedy(
+        self,
+        moves: List[chess.Move],
+        nodes: List[_MCTSNode],
+        root_eval: float,
+    ) -> Tuple[chess.Move, float]:
+        """Chọn nước tốt nhất khi ``temperature <= 0`` (ưu tiên proven win, né proven loss)."""
+
+        # 1) Nếu có nước chiếu bí bắt buộc (proven == 1) -> chọn ngay!
+        proven_wins = [i for i, n in enumerate(nodes) if n.proven == 1]
+        if proven_wins:
+            best_idx = max(
+                proven_wins,
+                key=lambda i: (nodes[i].visit_count, nodes[i].q_value, nodes[i].prior),
+            )
+            return moves[best_idx], 1.0
+
+        # 2) Loại bỏ các nước đã chứng minh thua chắc (proven == -1) nếu còn nước an toàn.
+        safe_indices = [i for i, n in enumerate(nodes) if n.proven != -1]
+        pool = safe_indices if safe_indices else list(range(len(moves)))
+
+        best_idx = max(
+            pool,
+            key=lambda i: (nodes[i].visit_count, nodes[i].q_value, nodes[i].prior),
+        )
+        chosen_node = nodes[best_idx]
+        val = chosen_node.q_value if chosen_node.visit_count > 0 else root_eval
+        return moves[best_idx], float(val)
 
     def search_for_self_play(
         self,
@@ -250,8 +627,7 @@ class PolicyValueMCTS:
         """Chạy MCTS phục vụ AlphaZero Self-Play.
 
         Trả về bộ ba ``(chosen_move, policy_target, root_value)``:
-            - ``chosen_move``   : nước đi được chọn theo ``temperature`` (khám phá ở đầu ván,
-              tham lam về cuối ván).
+            - ``chosen_move``   : nước đi được chọn theo ``temperature``.
             - ``policy_target`` : phân phối mục tiêu dạng thưa ``{move_index: pi_a}`` tính từ
               tỷ lệ lượt thăm ``N(s, a) / Σ_b N(s, b)`` tại nút gốc (chuẩn AlphaZero).
             - ``root_value``    : ước lượng giá trị tại nút gốc từ MCTS.
@@ -262,7 +638,9 @@ class PolicyValueMCTS:
         if mate_move is not None:
             return mate_move, {move_to_index(mate_move): 1.0}, 1.0
 
-        children, root_eval = self.search(board, last_move=last_move, add_noise=add_noise)
+        children, root_eval = self.search(
+            board, last_move=last_move, add_noise=add_noise, stop_on_proven_win=False
+        )
         if not children:
             raise ValueError("No legal moves available.")
 
@@ -286,13 +664,8 @@ class PolicyValueMCTS:
 
         # Chọn nước đi thực tế theo temperature.
         if temperature <= 0:
-            best_idx = max(
-                range(len(moves)),
-                key=lambda i: (nodes[i].visit_count, nodes[i].q_value, nodes[i].prior),
-            )
-            chosen_node = nodes[best_idx]
-            val = chosen_node.q_value if chosen_node.visit_count > 0 else root_eval
-            return moves[best_idx], policy_target, float(val)
+            chosen_move, val = self._pick_best_greedy(moves, nodes, root_eval)
+            return chosen_move, policy_target, val
 
         visits = torch.tensor(visit_counts, dtype=torch.float32)
         if float(visits.sum().item()) <= 0:
@@ -316,18 +689,23 @@ class PolicyValueMCTS:
         board: chess.Board,
         last_move: Optional[chess.Move] = None,
         temperature: float = 0.0,
+        max_time_sec: Optional[float] = None,
     ) -> Tuple[chess.Move, float]:
-        """Chọn một nước đi bằng MCTS và trả về ``(move, estimated_value)``."""
+        """Chọn một nước đi bằng Batched MCTS và trả về ``(move, estimated_value)``."""
 
         # Kiểm tra nhanh chiếu hết 1 nước (kết thúc tức thì theo luật cờ).
-        for move in board.legal_moves:
-            board.push(move)
-            is_mate = board.is_checkmate()
-            board.pop()
-            if is_mate:
-                return move, 1.0
+        mate_move = _find_mate_in_one_fast(board)
+        if mate_move is not None:
+            self._last_chosen_move = mate_move
+            return mate_move, 1.0
 
-        children, root_eval = self.search(board, last_move=last_move)
+        children, root_eval = self.search(
+            board,
+            last_move=last_move,
+            add_noise=False,
+            stop_on_proven_win=(temperature <= 0),
+            max_time_sec=max_time_sec,
+        )
         if not children:
             raise ValueError("No legal moves available.")
 
@@ -335,14 +713,9 @@ class PolicyValueMCTS:
         nodes = [children[m] for m in moves]
 
         if temperature <= 0:
-            # Chọn nước được thăm nhiều nhất (hoà lượt thăm thì ưu tiên Q cao hơn).
-            best_idx = max(
-                range(len(moves)),
-                key=lambda i: (nodes[i].visit_count, nodes[i].q_value, nodes[i].prior),
-            )
-            chosen_node = nodes[best_idx]
-            val = chosen_node.q_value if chosen_node.visit_count > 0 else root_eval
-            return moves[best_idx], float(val)
+            chosen_move, val = self._pick_best_greedy(moves, nodes, root_eval)
+            self._last_chosen_move = chosen_move
+            return chosen_move, val
 
         # Lấy mẫu theo phân phối lượt thăm N(s, a) ** (1 / temperature) kiểu AlphaZero.
         visits = torch.tensor(
@@ -350,10 +723,10 @@ class PolicyValueMCTS:
         )
         if float(visits.sum().item()) <= 0:
             best_idx = max(range(len(moves)), key=lambda i: nodes[i].prior)
+            self._last_chosen_move = moves[best_idx]
             return moves[best_idx], float(root_eval)
 
         inv_temp = 1.0 / max(temperature, 1e-4)
-        # Dùng log-space ổn định số học khi temperature nhỏ (inv_temp lớn).
         log_visits = torch.where(
             visits > 0,
             torch.log(visits.clamp_min(1e-8)) * inv_temp,
@@ -363,6 +736,7 @@ class PolicyValueMCTS:
         chosen_idx = int(torch.multinomial(probs, num_samples=1).item())
         chosen_node = nodes[chosen_idx]
         val = chosen_node.q_value if chosen_node.visit_count > 0 else root_eval
+        self._last_chosen_move = moves[chosen_idx]
         return moves[chosen_idx], float(val)
 
 

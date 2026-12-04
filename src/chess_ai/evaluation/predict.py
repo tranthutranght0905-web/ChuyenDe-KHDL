@@ -161,6 +161,8 @@ class PolicyValueEngine:
         self.device = device or next(model.parameters()).device
         # Đưa model lên đúng device và tắt BatchNorm/Dropout động.
         self.model.to(self.device).eval()
+        # Giữ bộ MCTS bền vững để tái sử dụng cây tìm kiếm (Tree Reuse) và LRU cache qua các nước đi.
+        self._mcts_cache = None
 
     @torch.no_grad()
     def evaluate(
@@ -184,6 +186,46 @@ class PolicyValueEngine:
             probs = torch.softmax(logits, dim=1)
 
         return probs[0].cpu(), float(value.view(-1)[0].item())
+
+    @torch.no_grad()
+    def evaluate_batch(
+        self,
+        boards: List[chess.Board],
+        last_moves: Optional[List[Optional[chess.Move]]] = None,
+        use_mask: bool = True,
+    ) -> List[Tuple[torch.Tensor, float]]:
+        """Đánh giá đồng thời nhiều thế cờ trong MỘT lượt forward GPU/CPU (Batched MCTS).
+
+        Trả về danh sách ``[(probabilities (4096,) trên CPU, value), ...]`` cùng thứ tự
+        với ``boards``.
+        """
+
+        if not boards:
+            return []
+        if len(boards) == 1:
+            lm = last_moves[0] if last_moves is not None else None
+            return [self.evaluate(boards[0], last_move=lm, use_mask=use_mask)]
+
+        if last_moves is None:
+            last_moves = [None] * len(boards)
+
+        states = torch.stack(
+            [board_to_tensor(b, lm) for b, lm in zip(boards, last_moves)], dim=0
+        ).to(self.device)
+
+        logits, values = self.model(states)
+
+        if use_mask:
+            masks = torch.stack(
+                [legal_moves_mask(b, device=logits.device) for b in boards], dim=0
+            )
+            probs = masked_softmax(logits, masks, dim=1)
+        else:
+            probs = torch.softmax(logits, dim=1)
+
+        probs_cpu = probs.cpu()
+        vals_list = values.view(-1).tolist()
+        return [(probs_cpu[i], float(vals_list[i])) for i in range(len(boards))]
 
     def select_move(
         self,
@@ -226,17 +268,27 @@ class PolicyValueEngine:
         top_k: int = 10,
         mcts_simulations: int = 0,
         c_puct: float = 1.5,
+        max_time_sec: Optional[float] = None,
     ) -> Tuple[chess.Move, float]:
         """Chọn một nước đi VÀ trả về ``value`` ước lượng của thế cờ hiện tại."""
 
         if mcts_simulations > 0:
             from .mcts import PolicyValueMCTS
 
-            mcts = PolicyValueMCTS(
-                self, num_simulations=mcts_simulations, c_puct=c_puct
-            )
+            mcts = self._mcts_cache
+            if mcts is None or mcts.c_puct != float(c_puct):
+                mcts = PolicyValueMCTS(
+                    self, num_simulations=mcts_simulations, c_puct=c_puct
+                )
+                self._mcts_cache = mcts
+            else:
+                mcts.num_simulations = max(1, int(mcts_simulations))
+
             return mcts.select_move_with_value(
-                board, last_move=last_move, temperature=temperature
+                board,
+                last_move=last_move,
+                temperature=temperature,
+                max_time_sec=max_time_sec,
             )
 
         probs, root_value = self.evaluate(board, last_move=last_move, use_mask=use_mask)

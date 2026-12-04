@@ -113,3 +113,67 @@ def test_mcts_returns_legal_move_from_start():
     move, value = engine.select_move_with_value(board, temperature=0.2, mcts_simulations=24)
     assert board.is_legal(move)
     assert -1.0 <= value <= 1.0
+
+
+def test_evaluate_batch_matches_single_evaluate():
+    """evaluate_batch phải cho kết quả khớp tuyệt đối với evaluate từng thế cờ."""
+    torch.manual_seed(7)
+    model = ChessPolicyValueNet(in_channels=15, channels=8, num_res_blocks=1)
+    engine = PolicyValueEngine(model)
+    b1 = chess.Board()
+    b2 = chess.Board()
+    m1 = chess.Move.from_uci("e2e4")
+    b2.push(m1)
+
+    p1, v1 = engine.evaluate(b1, last_move=None)
+    p2, v2 = engine.evaluate(b2, last_move=m1)
+    batch = engine.evaluate_batch([b1, b2], last_moves=[None, m1])
+
+    assert len(batch) == 2
+    assert torch.allclose(batch[0][0], p1, atol=1e-5)
+    assert torch.allclose(batch[1][0], p2, atol=1e-5)
+    assert abs(batch[0][1] - v1) < 1e-5
+    assert abs(batch[1][1] - v2) < 1e-5
+
+
+def test_mcts_tree_reuse_carries_visits_across_moves():
+    """Cross-Move Tree Reuse phải giữ lại lượt thăm từ nhánh con của lượt trước."""
+    from chess_ai.evaluation.mcts import PolicyValueMCTS
+
+    torch.manual_seed(11)
+    model = ChessPolicyValueNet(in_channels=15, channels=8, num_res_blocks=1)
+    engine = PolicyValueEngine(model)
+    mcts = PolicyValueMCTS(engine, num_simulations=32, batch_size=8, reuse_tree=True)
+
+    board = chess.Board()
+    chosen_move, _ = mcts.select_move_with_value(board, temperature=0.0)
+    assert mcts._last_root is not None
+    child_node = mcts._last_root.children[chosen_move]
+    prev_visits = child_node.visit_count
+    assert prev_visits > 0
+
+    # Đẩy đúng nước đi vừa chọn (1-ply reuse) -> cây con phải được tái sử dụng.
+    board.push(chosen_move)
+    children_after, _ = mcts.search(board, last_move=chosen_move)
+    assert mcts._last_root is child_node
+    assert child_node.visit_count >= prev_visits + 1
+    assert len(children_after) > 0
+
+
+def test_mcts_proven_solver_avoids_mate_in_one_blunder():
+    """MCTS Solver phải né hoàn toàn nước cho đối thủ chiếu hết ngay 1 nước."""
+    torch.manual_seed(3)
+    model = ChessPolicyValueNet(in_channels=15, channels=8, num_res_blocks=1)
+    engine = PolicyValueEngine(model)
+    board = chess.Board("3r2k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1")
+    move, _ = engine.select_move_with_value(board, temperature=0.0, mcts_simulations=64)
+    board.push(move)
+    opponent_has_mate = False
+    for reply in board.legal_moves:
+        board.push(reply)
+        if board.is_checkmate():
+            opponent_has_mate = True
+        board.pop()
+        if opponent_has_mate:
+            break
+    assert not opponent_has_mate

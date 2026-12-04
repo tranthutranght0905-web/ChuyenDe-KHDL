@@ -138,11 +138,12 @@ class ModelService:
             return {}
 
     def _default_checkpoint(self) -> Optional[Path]:
-        """Chọn checkpoint mặc định: ưu tiên ``best.pt``, sau đó file .pt đầu tiên."""
+        """Chọn checkpoint mặc định: ưu tiên ``alphazero_best.pt``, sau đó ``best.pt``."""
 
-        best = CHECKPOINT_DIR / "best.pt"
-        if best.exists():
-            return best
+        for name in ("alphazero_best.pt", "best.pt"):
+            candidate = CHECKPOINT_DIR / name
+            if candidate.exists():
+                return candidate
         candidates = sorted(CHECKPOINT_DIR.glob("*.pt"))
         return candidates[0] if candidates else None
 
@@ -286,6 +287,7 @@ class ModelService:
             temperature=temperature,
             lookahead=lookahead,
             mcts_simulations=mcts_simulations,
+            max_time_sec=0.10 if mcts_simulations > 0 else None,
         )
 
         return {

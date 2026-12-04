@@ -49,7 +49,7 @@ class MoveRequest(BaseModel):
     temperature: float = Field(0.0, ge=0.0, le=2.0)        # 0 = greedy
     last_move: Optional[str] = None                       # nước vừa đi (UCI) cho kênh 13-14
     lookahead: int = Field(1, ge=0, le=1)                 # 0 = policy-only, 1 = smart lookahead 1-ply
-    mcts_simulations: int = Field(0, ge=0, le=400)        # >0 = MCTS PUCT thuần Policy-Value
+    mcts_simulations: int = Field(0, ge=0, le=2000)       # >0 = Batched MCTS PUCT thuần Policy-Value
 
 
 class MoveResponse(BaseModel):
