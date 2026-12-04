@@ -58,7 +58,7 @@ class _MCTSNode:
 
 
 class PolicyValueMCTS:
-    """Bộ tìm kiếm MCTS (PUCT) thuần Policy–Value."""
+    """Bộ tìm kiếm MCTS (PUCT) thuần Policy–Value kiểu AlphaZero."""
 
     def __init__(
         self,
@@ -66,11 +66,34 @@ class PolicyValueMCTS:
         num_simulations: int = 64,
         c_puct: float = 1.5,
         max_children: int = 24,
+        dirichlet_alpha: float = 0.3,
+        dirichlet_epsilon: float = 0.25,
     ) -> None:
         self.engine = engine
         self.num_simulations = max(1, int(num_simulations))
         self.c_puct = float(c_puct)
         self.max_children = max(1, int(max_children))
+        self.dirichlet_alpha = float(dirichlet_alpha)
+        self.dirichlet_epsilon = float(dirichlet_epsilon)
+
+    def _apply_dirichlet_noise(self, root: _MCTSNode) -> None:
+        """Thêm nhiễu Dirichlet vào prior tại nút gốc (chuẩn AlphaZero Self-Play).
+
+        Công thức:
+            P'(s, a) = (1 - eps) * P(s, a) + eps * eta_a,   eta ~ Dir(alpha)
+
+        Giúp AI không đi lặp lại đúng một vài khai cuộc khi tự chơi (self-play).
+        """
+
+        n_children = len(root.children)
+        if n_children <= 1 or self.dirichlet_epsilon <= 0.0 or self.dirichlet_alpha <= 0.0:
+            return
+
+        alpha_vec = torch.full((n_children,), self.dirichlet_alpha, dtype=torch.float32)
+        noise = torch.distributions.Dirichlet(alpha_vec).sample().tolist()
+        eps = self.dirichlet_epsilon
+        for child, eta in zip(root.children.values(), noise):
+            child.prior = (1.0 - eps) * child.prior + eps * float(eta)
 
     def _select_child(self, node: _MCTSNode) -> Tuple[chess.Move, _MCTSNode]:
         """Bước 1 (Selection): chọn nước con tối đa hoá công thức PUCT."""
@@ -170,8 +193,13 @@ class PolicyValueMCTS:
         self,
         board: chess.Board,
         last_move: Optional[chess.Move] = None,
+        add_noise: bool = False,
     ) -> Tuple[Dict[chess.Move, _MCTSNode], float]:
-        """Chạy ``num_simulations`` lượt MCTS từ ``board`` và trả về ``(children, root_eval)``."""
+        """Chạy ``num_simulations`` lượt MCTS từ ``board`` và trả về ``(children, root_eval)``.
+
+        Khi ``add_noise=True`` (dùng trong AlphaZero Self-Play), nhiễu Dirichlet được
+        trộn vào prior của nút gốc ngay sau khi mở rộng để tăng độ khám phá.
+        """
 
         root = _MCTSNode(prior=1.0)
         eval_cache: Dict[Tuple[str, str], Tuple[torch.Tensor, float]] = {}
@@ -180,6 +208,9 @@ class PolicyValueMCTS:
         root_eval = self._expand_and_evaluate(root, board, last_move, eval_cache, is_root=True)
         if not root.children:
             return {}, root_eval
+
+        if add_noise:
+            self._apply_dirichlet_noise(root)
 
         # Nếu có duy nhất 1 nước hợp lệ -> không cần chạy mô phỏng.
         if len(root.children) == 1:
@@ -208,6 +239,77 @@ class PolicyValueMCTS:
             self._backpropagate(path, leaf_value)
 
         return root.children, root_eval
+
+    def search_for_self_play(
+        self,
+        board: chess.Board,
+        last_move: Optional[chess.Move] = None,
+        temperature: float = 1.0,
+        add_noise: bool = True,
+    ) -> Tuple[chess.Move, Dict[int, float], float]:
+        """Chạy MCTS phục vụ AlphaZero Self-Play.
+
+        Trả về bộ ba ``(chosen_move, policy_target, root_value)``:
+            - ``chosen_move``   : nước đi được chọn theo ``temperature`` (khám phá ở đầu ván,
+              tham lam về cuối ván).
+            - ``policy_target`` : phân phối mục tiêu dạng thưa ``{move_index: pi_a}`` tính từ
+              tỷ lệ lượt thăm ``N(s, a) / Σ_b N(s, b)`` tại nút gốc (chuẩn AlphaZero).
+            - ``root_value``    : ước lượng giá trị tại nút gốc từ MCTS.
+        """
+
+        # Nếu có nước chiếu hết ngay 1 nước -> gán xác suất 1.0 cho nước đó.
+        mate_move = _find_mate_in_one_fast(board)
+        if mate_move is not None:
+            return mate_move, {move_to_index(mate_move): 1.0}, 1.0
+
+        children, root_eval = self.search(board, last_move=last_move, add_noise=add_noise)
+        if not children:
+            raise ValueError("No legal moves available.")
+
+        moves = list(children.keys())
+        nodes = [children[m] for m in moves]
+        visit_counts = [max(0, n.visit_count) for n in nodes]
+        total_visits = sum(visit_counts)
+
+        # Phân phối mục tiêu π_MCTS(a|s) = N(s, a) / Σ N(s, b) (lưu dạng sparse dict).
+        policy_target: Dict[int, float] = {}
+        if total_visits > 0:
+            for move, count in zip(moves, visit_counts):
+                if count > 0:
+                    idx = move_to_index(move)
+                    policy_target[idx] = policy_target.get(idx, 0.0) + (count / total_visits)
+        else:
+            prior_sum = sum(n.prior for n in nodes) or 1.0
+            for move, n in zip(moves, nodes):
+                idx = move_to_index(move)
+                policy_target[idx] = policy_target.get(idx, 0.0) + (n.prior / prior_sum)
+
+        # Chọn nước đi thực tế theo temperature.
+        if temperature <= 0:
+            best_idx = max(
+                range(len(moves)),
+                key=lambda i: (nodes[i].visit_count, nodes[i].q_value, nodes[i].prior),
+            )
+            chosen_node = nodes[best_idx]
+            val = chosen_node.q_value if chosen_node.visit_count > 0 else root_eval
+            return moves[best_idx], policy_target, float(val)
+
+        visits = torch.tensor(visit_counts, dtype=torch.float32)
+        if float(visits.sum().item()) <= 0:
+            best_idx = max(range(len(moves)), key=lambda i: nodes[i].prior)
+            return moves[best_idx], policy_target, float(root_eval)
+
+        inv_temp = 1.0 / max(temperature, 1e-4)
+        log_visits = torch.where(
+            visits > 0,
+            torch.log(visits.clamp_min(1e-8)) * inv_temp,
+            torch.tensor(-1e9, dtype=torch.float32),
+        )
+        probs = torch.softmax(log_visits, dim=0)
+        chosen_idx = int(torch.multinomial(probs, num_samples=1).item())
+        chosen_node = nodes[chosen_idx]
+        val = chosen_node.q_value if chosen_node.visit_count > 0 else root_eval
+        return moves[chosen_idx], policy_target, float(val)
 
     def select_move_with_value(
         self,
