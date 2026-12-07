@@ -2,10 +2,11 @@
 
 > **Mục đích tài liệu:** giải thích từ A→Z cho người mới: dữ liệu lấy từ đâu, xử lý bằng gì, sau xử lý trông như thế nào, dùng mô hình nào để train/test, các thông số được tính bằng công thức gì, và đánh giá mô hình ra sao.
 >
-> **Số liệu trong tài liệu** phản ánh **2 mốc thực nghiệm thật** của dự án:
+> **Số liệu trong tài liệu** phản ánh **các mốc thực nghiệm thật** của dự án:
 > - **Mốc Baseline (CPU):** `3.000` ván Lichess 2013-01 (`Elo ≥ 1500`), ResNet `64×6` (`985.479` tham số), 8 epochs → `Val Top-1 = 26,23%`, `Val Top-3 = 47,18%`, `Val Loss = 3,418`.
-> - **Mốc Chính thức hiện hành (Google Colab T4 GPU — `checkpoints/best.pt`):** `30.000` ván Lichess 2013-01 (`Elo ≥ 1600`, ~2 triệu thế cờ), ResNet `128×8` (**`2.913.927`** tham số), AMP FP16, `value_loss_weight = 1.0`, Epoch 4 → **`Val Top-1 = 37,52%`**, **`Val Top-3 = 62,92%`**, **`Val Loss = 3,104`**, **`Value MAE = 0,813`**.
-> - **Suy luận & Web hiện tại:** hỗ trợ 3 chế độ thuần Policy–Value (**Policy-only**, **Smart Lookahead 1-ply**, **MCTS PUCT** — không dùng Minimax/Alpha–Beta/bảng điểm quân), giao diện **5 màn hình** (**Play, Analyze, History + Replay, Train, Model**) chạy tại `http://127.0.0.1:8001`, đạt **29/29 pytest passed**.
+> - **Mốc Trung gian (`fast_strong` / `max_power`):** `30.000` ván (`128×8` → `37,52%` Top-1) và `100.000` ván (`128×10` → `43,46%` Top-1).
+> - **Mốc Chính thức hiện hành — `grandmaster` (Colab Pro L4 GPU — `checkpoints/best.pt`):** **`150.000` ván Lichess 2015-01 (`Elo ≥ 2000`, ~10,4 triệu thế cờ)**, **SE-ResNet `192×12` (`8.702.119` tham số, `use_se=True`)**, AMP FP16, `value_loss_weight = 1.0`, 10 epochs → **`Val Top-1 = 47,97%`**, **`Val Top-3 = 75,99%`**, **`Val Loss = 2,467`**, **`Value MAE = 0,793`**.
+> - **Suy luận & Web hiện tại:** **Batched MCTS (PUCT + Virtual Loss + FPU + Mate Solver + Tree Reuse + Smart Opening Variety)** thuần Policy–Value (không dùng Minimax/Alpha–Beta/bảng điểm quân), **AlphaZero Self-Play RL + Arena Gating**, **Learn from Wins**, **Lichess Bot (`scripts/lichess_bot.py`)**, giao diện **5 màn hình** chạy tại `http://127.0.0.1:8001` (hỗ trợ chia sẻ LAN Wi-Fi), đạt **40/40 pytest passed**.
 
 ---
 
@@ -13,27 +14,27 @@
 
 Dự án làm một mạng nơ-ron học cách chơi cờ vua từ **các ván cờ của con người**:
 
-1. Tải bộ dữ liệu cờ thật từ Lichess (`lichess_2013-01.pgn.zst`, ~17,8 MB nén, 121.332 ván), lọc chất lượng Elo (**3.000 ván** cho baseline CPU; **30.000 ván Elo ≥ 1600** cho bản chính thức trên Colab T4 GPU).
+1. Tải bộ dữ liệu cờ thật từ Lichess (**`lichess_2015-01.pgn.zst`**, ~200 MB nén, >1,4 triệu ván), lọc chất lượng cao thủ (**150.000 ván Elo ≥ 2000** cho bản `grandmaster` trên Colab Pro L4 GPU).
 2. Dùng thư viện **python-chess** đọc từng ván, từng nước đi.
 3. Mỗi thế cờ trước khi đi được biến thành **một mẫu huấn luyện**:
    - Đầu vào: bàn cờ mã hoá thành tensor **15 × 8 × 8**.
    - Nhãn Policy: nước đi thật của con người, mã hoá thành số **0…4095**.
    - Nhãn Value: kết quả cuối ván theo góc nhìn bên đang đi: **+1 / 0 / −1**.
 4. Chia **95% train / 5% validation theo ván (`split_by_game`)** để chống Data Leakage, bật augmentation lật bàn + đổi màu.
-5. Train mạng ResNet Policy–Value 2 đầu ra (bản hiện hành: `128×8` — **2.913.927 tham số**, bản CPU nhẹ: `64×6` — **985.479 tham số**).
-6. Kết quả bản hiện hành (Colab T4 GPU · 30.000 ván · Epoch 4): **`Val Top-1 = 37,52%`**, **`Val Top-3 = 62,92%`**, **`Value MAE = 0,813`**, **`Val Loss = 3,104`** *(vượt xa baseline CPU `26,23% / 47,18%`)*.
-7. Tích hợp **Smart Lookahead (1-ply)** và **MCTS (PUCT) thuần Policy–Value** (thắng **100%** trước Random Bot), phục vụ qua backend FastAPI (`:8001`) và giao diện React **5 trang** (**Play, Analyze, History, Train, Model**).
+5. Train mạng **SE-ResNet Policy–Value** 2 đầu ra (bản hiện hành `grandmaster`: `192×12`, `use_se=True` — **8.702.119 tham số**; bản CPU nhẹ: `64×6` — **985.479 tham số**).
+6. Kết quả bản hiện hành (Colab Pro L4 GPU · 150.000 ván Elo ≥ 2000 · 10 epochs): **`Val Top-1 = 47,97%`**, **`Val Top-3 = 75,99%`**, **`Value MAE = 0,793`**, **`Val Loss = 2,467`** *(vượt xa baseline CPU `26,23% / 47,18%`)*.
+7. Tích hợp **Batched MCTS (PUCT + Virtual Loss + FPU + Mate Solver + Tree Reuse)** thuần Policy–Value, **AlphaZero Self-Play RL**, **Learn from Wins** và **Lichess Bot**, phục vụ qua backend FastAPI (`:8001`) và giao diện React **5 trang** (**Play, Analyze, History, Train, Model**).
 
-### 6 con số cần nhớ (Bản hiện hành vs Baseline CPU)
+### 6 con số cần nhớ (Bản hiện hành `grandmaster` vs Baseline CPU)
 
-| Con số | Baseline CPU (`3k ván`) | Bản hiện hành Colab GPU (`30k ván`) |
+| Con số | Baseline CPU (`3k ván`) | Bản hiện hành `grandmaster` (`150k ván`) |
 |---|---:|---:|
-| **Số ván train / lọc Elo** | 3.000 (`Elo ≥ 1500`) | **30.000** (`Elo ≥ 1600`) |
+| **Số ván train / lọc Elo** | 3.000 (`Elo ≥ 1500`, 2013-01) | **150.000 (`Elo ≥ 2000`, 2015-01)** |
 | **Kích thước đầu vào / Policy** | `15 × 8 × 8` / `4.096` lớp | `15 × 8 × 8` / `4.096` lớp |
-| **Kiến trúc & tham số** | `64×6` · `985.479` | **`128×8` · `2.913.927`** |
-| **Val Top-1 / Val Top-3** | `26,23%` / `47,18%` | **`37,52%` / `62,92%`** |
-| **Val Loss / Value MAE** | `3,418` / `0,810` | **`3,104` / `0,813`** |
-| **Suy luận & Kiểm thử** | Policy-only · 21 test | **1-ply + MCTS PUCT · 29/29 test** |
+| **Kiến trúc & tham số** | `64×6` · `985.479` | **SE-ResNet `192×12` · `8.702.119`** |
+| **Val Top-1 / Val Top-3** | `26,23%` / `47,18%` | **`47,97%` / `75,99%`** |
+| **Val Loss / Value MAE** | `3,418` / `0,810` | **`2,467` / `0,793`** |
+| **Suy luận & Kiểm thử** | Policy-only · 21 test | **Batched MCTS + AlphaZero · 40/40 test** |
 
 ---
 
@@ -42,7 +43,7 @@ Dự án làm một mạng nơ-ron học cách chơi cờ vua từ **các ván c
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ 1. DỮ LIỆU THÔ                                                              │
-│    data/raw/lichess_2013-01.pgn.zst  (~17,8 MB nén)                         │
+│    data/raw/lichess_2015-01.pgn.zst  (~200 MB nén, >1,4 triệu ván)          │
 │    Mỗi ván có header: WhiteElo, BlackElo, Result; các nước đi e4 e5 Nf3...  │
 └───────────────────────────────────┬─────────────────────────────────────────┘
                                     │  python-chess
@@ -1212,4 +1213,4 @@ Không. Toàn bộ hệ thống **thuần Deep Learning (Policy–Value)**: khô
 
 ---
 
-> **Kết luận ngắn gọn:** Dự án hoàn thiện trọn vẹn pipeline: dữ liệu Lichess PGN thật → biểu diễn tensor 15×8×8 → mô hình ResNet Policy–Value (`128×8`, **2.913.927** tham số train trên Colab T4 GPU) → đạt **`Val Top-1 = 37,52%`**, **`Val Top-3 = 62,92%`** → tích hợp **Smart Lookahead 1-ply** & **MCTS (PUCT)** thuần Deep Learning (thắng **100%** vs Random, **29/29** tests passed) → triển khai thành ứng dụng Web 5 phân hệ (**Play, Analyze, History + Replay, Train, Model**).
+> **Kết luận ngắn gọn:** Dự án hoàn thiện trọn vẹn pipeline: dữ liệu Lichess 2015-01 PGN thật (**150.000 ván Elo ≥ 2000**) → biểu diễn tensor 15×8×8 → mô hình **SE-ResNet Policy–Value (`192×12`, `8.702.119` tham số)** train trên Colab Pro L4 GPU → đạt **`Val Top-1 = 47,97%`**, **`Val Top-3 = 75,99%`** → tích hợp **Batched MCTS (PUCT + Virtual Loss + FPU + Mate Solver + Tree Reuse)** & **AlphaZero Self-Play RL** (**40/40** tests passed) → triển khai thành ứng dụng Web 5 phân hệ (**Play, Analyze, History + Learn from Wins, Train, Model**) và **Lichess Bot** đấu online.

@@ -128,6 +128,11 @@ def parse_args() -> argparse.Namespace:
         default="checkpoints/alphazero_best.pt",
         help="Đường dẫn lưu checkpoint AlphaZero tốt nhất.",
     )
+    parser.add_argument(
+        "--clear-buffer",
+        action="store_true",
+        help="Bắt đầu Replay Buffer mới (không nạp mẫu cũ từ model đời trước).",
+    )
     return parser.parse_args()
 
 
@@ -153,12 +158,15 @@ def main() -> None:
     ckpt_out = Path(args.checkpoint_out)
 
     buffer = ReplayBuffer(max_size=args.buffer_size)
-    if replay_path.exists():
+    if replay_path.exists() and not args.clear_buffer:
         loaded = buffer.load_jsonl(replay_path)
         print(f"[AlphaZero] Đã nạp {loaded} mẫu cũ từ Replay Buffer: {replay_path}")
+    elif args.clear_buffer and replay_path.exists():
+        print("[AlphaZero] Bắt đầu Replay Buffer mới sạch (--clear-buffer).")
 
     history: List[Dict[str, Any]] = []
     cumulative_elo = 0.0
+    saved_this_run = False
 
     for iteration in range(1, args.iterations + 1):
         t0 = time.time()
@@ -242,8 +250,9 @@ def main() -> None:
         history.append(record)
         history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
 
-        if arena_res.accepted or not ckpt_out.exists():
+        if arena_res.accepted or not saved_this_run:
             _save_alphazero_checkpoint(ckpt_out, best_model, cfg, iteration, record, history)
+            saved_this_run = True
 
     plot_alphazero_history(history, plot_path)
     print(f"\n[AlphaZero] Hoàn tất! Lịch sử: {history_path} | Biểu đồ: {plot_path} | Checkpoint: {ckpt_out}")

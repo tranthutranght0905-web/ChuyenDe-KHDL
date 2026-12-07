@@ -45,17 +45,18 @@ export function TrainPage() {
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // --- Giá trị mặc định của form (khớp configs/lichess.yaml) --------------
-  const [pgnPath, setPgnPath] = useState('data/raw/lichess_2013-01.pgn.zst')
-  const [maxGames, setMaxGames] = useState(100000)
-  const [minElo, setMinElo] = useState(1500)
+  // --- Giá trị mặc định của form (khớp cấu hình grandmaster mới nhất) -----
+  const [pgnPath, setPgnPath] = useState('data/raw/lichess_2015-01.pgn.zst')
+  const [maxGames, setMaxGames] = useState(150000)
+  const [minElo, setMinElo] = useState(2000)
   const [valSplit, setValSplit] = useState(0.05)
   const [augment, setAugment] = useState(true)
-  const [epochs, setEpochs] = useState(3)
-  const [batchSize, setBatchSize] = useState(256)
+  const [useSe, setUseSe] = useState(true)
+  const [epochs, setEpochs] = useState(10)
+  const [batchSize, setBatchSize] = useState(512)
   const [lr, setLr] = useState(0.001)
-  const [channels, setChannels] = useState(64)
-  const [resBlocks, setResBlocks] = useState(6)
+  const [channels, setChannels] = useState(192)
+  const [resBlocks, setResBlocks] = useState(12)
 
   // Lần đầu mở trang: lấy thông tin dataset + history trên đĩa.
   useEffect(() => {
@@ -120,7 +121,7 @@ export function TrainPage() {
           val_split: Number(valSplit),
           augment,
         },
-        model: { channels: Number(channels), num_res_blocks: Number(resBlocks) },
+        model: { channels: Number(channels), num_res_blocks: Number(resBlocks), use_se: useSe },
         train: { epochs: Number(epochs), batch_size: Number(batchSize), lr: Number(lr) },
       })
       setStatus(s) // trạng thái "starting"
@@ -159,8 +160,8 @@ export function TrainPage() {
             <input className={inputClass} value={pgnPath} onChange={(e) => setPgnPath(e.target.value)} />
           </Field>
           <div className="flex gap-2">
-            <Button size="sm" variant="subtle" onClick={() => setPgnPath('data/raw/lichess_2013-01.pgn.zst')}>
-              Lichess 2013-01
+            <Button size="sm" variant="subtle" onClick={() => setPgnPath('data/raw/lichess_2015-01.pgn.zst')}>
+              Lichess 2015-01
             </Button>
             <Button size="sm" variant="subtle" onClick={() => setPgnPath('data/sample_games.pgn')}>
               Bundled sample
@@ -195,10 +196,14 @@ export function TrainPage() {
             </Field>
           </div>
 
-          {/* Bật/tắt lật bàn + đổi màu khi train. */}
+          {/* Bật/tắt lật bàn + đổi màu & kiến trúc SE-ResNet (Lc0). */}
           <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
             <input type="checkbox" checked={augment} onChange={(e) => setAugment(e.target.checked)} className="h-4 w-4 accent-brand-500" />
             data.augment (colour-mirror augmentation)
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-300">
+            <input type="checkbox" checked={useSe} onChange={(e) => setUseSe(e.target.checked)} className="h-4 w-4 accent-brand-500" />
+            model.use_se (SE-ResNet — Squeeze-and-Excitation)
           </label>
 
           {/* Nút bắt đầu / dừng. */}
@@ -215,9 +220,8 @@ export function TrainPage() {
             <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">{error}</div>
           )}
           <p className="text-[11px] leading-relaxed text-slate-500">
-            CPU training is slow. 100,000 games (~6.7M positions) takes roughly 2.5 hours
-            per epoch with 64 channels / 6 blocks; 3 epochs ≈ 7.5 hours. Close other
-            memory-heavy apps first (the dataset needs ~1.4 GB RAM).
+            Cấu hình mặc định khớp bản grandmaster (150.000 ván Elo ≥ 2000, SE-ResNet 192×12, ~8,7M tham số).
+            Khuyên dùng Google Colab GPU (train_colab.ipynb) cho cấu hình lớn; trên CPU máy cá nhân chỉ nên dùng Bundled sample để test nhanh.
           </p>
         </div>
       </Card>

@@ -136,3 +136,56 @@ def test_move_endpoint_with_mcts_simulations():
     body = res.json()
     assert len(body["uci"]) >= 4
     assert -1.0 <= body["value"] <= 1.0
+
+
+def test_learn_from_winning_games_endpoint(tmp_path):
+    """POST /api/games/learn chỉ học các nước đi của bên thắng (bỏ qua ván hoà)."""
+    client = TestClient(create_app(games_history_path=tmp_path / "games.json"))
+    # Lưu 1 ván thắng (Trắng thắng sau 7 ply -> Trắng có 4 nước thắng) và 1 ván hoà (bị bỏ qua).
+    client.post(
+        "/api/games",
+        json={
+            "player_color": "white",
+            "result": "win",
+            "termination": "Checkmate — White wins",
+            "moves": ["e4", "e5", "Qh5", "Nc6", "Bc4", "Nf6", "Qxf7#"],
+            "pgn": "1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7#",
+            "final_fen": START_FEN,
+            "checkpoint": "best.pt",
+            "temperature": 0.0,
+        },
+    )
+    client.post(
+        "/api/games",
+        json={
+            "player_color": "white",
+            "result": "loss",
+            "termination": "Checkmate — Black wins",
+            "moves": ["f3", "e5", "g4", "Qh4#"],
+            "pgn": "",
+            "final_fen": START_FEN,
+            "checkpoint": "best.pt",
+            "temperature": 0.0,
+        },
+    )
+    client.post(
+        "/api/games",
+        json={
+            "player_color": "white",
+            "result": "draw",
+            "termination": "Draw — threefold repetition",
+            "moves": ["Nf3", "Nf6", "Ng1", "Ng8"],
+            "pgn": "",
+            "final_fen": START_FEN,
+            "checkpoint": "best.pt",
+            "temperature": 0.0,
+        },
+    )
+    res = client.post("/api/games/learn", json={"epochs": 1, "lr": 5e-5})
+    if res.status_code == 409:
+        return
+    assert res.status_code == 200
+    body = res.json()
+    assert body["games_used"] == 1
+    assert body["winning_moves"] == 4
+    assert body["checkpoint"] == "history_finetuned.pt"

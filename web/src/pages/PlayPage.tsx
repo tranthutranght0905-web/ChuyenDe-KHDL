@@ -30,12 +30,14 @@ import { api, type GameResult, type ModelInfo } from '../api'
 import { BoardPanel } from '../components/BoardPanel'
 import { EvalBar } from '../components/EvalBar'
 import { MoveList } from '../components/MoveList'
-import { Badge, Button, Card, SectionTitle, Spinner, Stat, cx } from '../components/ui'
+import { Badge, Button, Card, SectionTitle, Spinner, Stat } from '../components/ui'
 import { applyUci, gameStatus, inCheckSquare, tryMove } from '../lib/chess'
 import { describeValue, formatValue, whiteShare } from '../lib/format'
 
 type Color = 'white' | 'black'
-type SearchMode = 'policy' | 'lookahead' | 'mcts'
+// Cấu hình suy luận cố định ở chế độ mạnh nhất (người chơi không đổi được).
+const MCTS_SIMULATIONS = 800
+const TEMPERATURE = 0
 
 export function PlayPage({ model }: { model: ModelInfo | null }) {
   // gameRef giữ đối tượng Chess "sống" giữa các lần render.
@@ -52,10 +54,6 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
   // --- State hiển thị ------------------------------------------------------
   const [fen, setFen] = useState(gameRef.current.fen()) // FEN để vẽ bàn cờ
   const [playerColor, setPlayerColor] = useState<Color>('white') // người chơi cầm quân gì
-  const [temperature, setTemperature] = useState(0) // 0 = mạnh nhất tuyệt đối (greedy)
-  const [searchMode, setSearchMode] = useState<SearchMode>('mcts') // chế độ suy luận (mặc định Batched MCTS)
-  const [mctsSims, setMctsSims] = useState(800) // mặc định mức cao nhất (800 simulations)
-  const [tournamentMode, setTournamentMode] = useState(false) // false = Fast 0.04s, true = Full MCTS không giới hạn thời gian
   const [thinking, setThinking] = useState(false) // AI đang tính
   const [statusText, setStatusText] = useState(gameStatus(gameRef.current))
   const [evalState, setEvalState] = useState<{ value: number; turn: Color }>({ value: 0, turn: 'white' })
@@ -83,14 +81,14 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
           pgn: g.pgn(),
           final_fen: g.fen(),
           checkpoint: model?.checkpoint ?? null,
-          temperature,
+          temperature: TEMPERATURE,
         })
         .then(() => setSavedNotice(true))
         .catch(() => {
           savedRef.current = false
         })
     },
-    [model?.checkpoint, playerColor, temperature],
+    [model?.checkpoint, playerColor],
   )
 
   // Đồng bộ state React từ trạng thái mới nhất của chess.js.
@@ -158,11 +156,11 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
     const lastMoveUci = prev ? `${prev.from}${prev.to}${prev.promotion ?? ''}` : null
 
     api
-      .move(requestedFen, temperature, {
+      .move(requestedFen, TEMPERATURE, {
         lastMove: lastMoveUci,
-        lookahead: searchMode === 'lookahead' ? 1 : 0,
-        mctsSimulations: searchMode === 'mcts' ? mctsSims : 0,
-        maxTimeSec: tournamentMode ? 0 : 0.04,
+        lookahead: 0,
+        mctsSimulations: MCTS_SIMULATIONS,
+        maxTimeSec: 0.12,
       })
       .then((res) => {
         if (gameRef.current.fen() !== requestedFen) return
@@ -177,7 +175,7 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
         setThinking(false)
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fen, playerColor, temperature, searchMode, mctsSims, tournamentMode, resigned])
+  }, [fen, playerColor, resigned])
 
   // Xử lý khi người chơi kéo quân.
   // Trả true -> react-chessboard giữ nước đi; false -> quân trở về chỗ cũ.
@@ -286,7 +284,7 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
       {/* ---------------- Cột phải: cấu hình + đánh giá + lịch sử ---------- */}
       <div className="flex flex-col gap-4">
         <Card>
-          <SectionTitle icon={<Swords size={16} />} title="New game" subtitle="Choose your side and difficulty" />
+          <SectionTitle icon={<Swords size={16} />} title="New game" subtitle="Choose your side" />
           <div className="grid grid-cols-2 gap-2">
             <Button
               variant={playerColor === 'white' ? 'primary' : 'subtle'}
@@ -304,117 +302,6 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
           <Button variant="subtle" className="mt-2 w-full" onClick={() => newGame(playerColor)}>
             <RefreshCw size={14} /> Restart
           </Button>
-
-          {/* Thanh trượt temperature: 0 = chắc chắn, càng lớn càng khám phá. */}
-          <div className="mt-4">
-            <div className="mb-1.5 flex items-center justify-between text-xs">
-              <span className="text-slate-300">Creativity (temperature)</span>
-              <span className="font-mono text-brand-400">{temperature.toFixed(2)}</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={temperature}
-              onChange={(e) => setTemperature(Number(e.target.value))}
-              className="w-full"
-            />
-            <div className="mt-1 flex justify-between text-[11px] text-slate-500">
-              <span>Deterministic</span>
-              <span>Exploratory</span>
-            </div>
-          </div>
-
-          {/* Chọn chế độ suy luận thuần Policy–Value: Policy-only / 1-ply / MCTS (PUCT). */}
-          <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.02] p-3">
-            <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-200">Search mode</span>
-              <span className="font-mono text-[11px] text-brand-400">
-                {searchMode === 'mcts'
-                  ? `MCTS · ${mctsSims} sims`
-                  : searchMode === 'lookahead'
-                    ? '1-ply Lookahead'
-                    : 'Policy only'}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: 'policy', label: 'Policy' },
-                  { id: 'lookahead', label: '1-ply' },
-                  { id: 'mcts', label: 'MCTS' },
-                ] as { id: SearchMode; label: string }[]
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSearchMode(item.id)}
-                  className={cx(
-                    'rounded-lg px-2 py-1.5 text-xs font-medium transition-colors',
-                    searchMode === item.id
-                      ? 'bg-brand-500/20 text-brand-300 ring-1 ring-inset ring-brand-500/40'
-                      : 'bg-white/5 text-slate-400 hover:bg-white/10 hover:text-slate-200',
-                  )}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <p className="mt-2 text-[11px] text-slate-500">
-              {searchMode === 'mcts'
-                ? 'Batched AlphaZero MCTS (PUCT + FPU + Mate Solver + Tree Reuse).'
-                : searchMode === 'lookahead'
-                  ? 'Evaluates top policy moves with Value head (1-ply) + mate-in-1.'
-                  : 'Single forward pass using Policy head only.'}
-            </p>
-            {searchMode === 'mcts' && (
-              <div className="mt-3">
-                <div className="mb-1 flex items-center justify-between text-[11px]">
-                  <span className="text-slate-400">MCTS simulations</span>
-                  <span className="font-mono text-brand-400">{mctsSims}</span>
-                </div>
-                <input
-                  type="range"
-                  min={16}
-                  max={800}
-                  step={16}
-                  value={mctsSims}
-                  onChange={(e) => setMctsSims(Number(e.target.value))}
-                  className="w-full"
-                />
-                <div className="mt-0.5 flex justify-between text-[10px] text-slate-500">
-                  <span>16 (fast)</span>
-                  <span>256 (strong)</span>
-                  <span>800 (max)</span>
-                </div>
-                <div className="mt-3 grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setTournamentMode(false)}
-                    className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
-                      !tournamentMode
-                        ? 'border-brand-500/60 bg-brand-500/15 text-brand-300'
-                        : 'border-white/10 bg-white/[0.02] text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    ⚡ Fast (0.04s)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTournamentMode(true)}
-                    className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
-                      tournamentMode
-                        ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                        : 'border-white/10 bg-white/[0.02] text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    🏆 Tournament (Full)
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
         </Card>
 
         {/* Thẻ đánh giá thế cờ. */}

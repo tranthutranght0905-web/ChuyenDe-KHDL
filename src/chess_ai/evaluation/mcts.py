@@ -455,7 +455,10 @@ class PolicyValueMCTS:
             return root.children, root_eval
 
         sims_done = 0
-        effective_batch = min(self.batch_size, self.num_simulations)
+        # Khi giới hạn thời gian ngắn (Fast mode <= 0.25s), dùng batch nhỏ (8) để cây
+        # kịp đào sâu nhiều tầng (2–3 ply) thay vì dồn hết thời gian vào 1 batch rộng duy nhất.
+        adaptive_batch = min(self.batch_size, 8) if (max_time_sec is not None and max_time_sec <= 0.25) else self.batch_size
+        effective_batch = min(adaptive_batch, self.num_simulations)
         use_batch_eval = hasattr(self.engine, "evaluate_batch")
         deadline = (time.perf_counter() + max_time_sec) if (max_time_sec is not None and max_time_sec > 0) else None
 
@@ -593,8 +596,15 @@ class PolicyValueMCTS:
         moves: List[chess.Move],
         nodes: List[_MCTSNode],
         root_eval: float,
+        opening_variety: bool = False,
     ) -> Tuple[chess.Move, float]:
-        """Chọn nước tốt nhất khi ``temperature <= 0`` (ưu tiên proven win, né proven loss)."""
+        """Chọn nước tốt nhất khi ``temperature <= 0`` (ưu tiên proven win, né proven loss).
+
+        Khi ``opening_variety=True`` (chỉ bật trong 6 nước khai cuộc đầu khi đấu với người):
+        nếu có nhiều nước khai cuộc mạnh ngang ngửa nước #1 (Q chênh lệch <= 0.03 và lượt
+        thăm >= 35% nước #1), chọn ngẫu nhiên có trọng số trong nhóm nước tinh hoa đó để
+        đa dạng khai cuộc mà không giảm sức mạnh.
+        """
 
         # 1) Nếu có nước chiếu bí bắt buộc (proven == 1) -> chọn ngay!
         proven_wins = [i for i, n in enumerate(nodes) if n.proven == 1]
@@ -613,6 +623,25 @@ class PolicyValueMCTS:
             pool,
             key=lambda i: (nodes[i].visit_count, nodes[i].q_value, nodes[i].prior),
         )
+
+        # 3) Đa dạng khai cuộc có kiểm soát (chỉ chọn giữa các nước mạnh ngang nước #1).
+        if opening_variety and nodes[best_idx].visit_count >= 4:
+            best_v = nodes[best_idx].visit_count
+            best_q = nodes[best_idx].q_value
+            elite = [
+                i
+                for i in pool
+                if nodes[i].visit_count >= max(2, int(0.35 * best_v))
+                and nodes[i].q_value >= best_q - 0.03
+            ]
+            if len(elite) > 1:
+                weights = torch.tensor(
+                    [float(nodes[i].visit_count) for i in elite], dtype=torch.float32
+                )
+                pick = elite[int(torch.multinomial(weights / weights.sum(), num_samples=1).item())]
+                chosen_node = nodes[pick]
+                return moves[pick], float(chosen_node.q_value)
+
         chosen_node = nodes[best_idx]
         val = chosen_node.q_value if chosen_node.visit_count > 0 else root_eval
         return moves[best_idx], float(val)
@@ -713,7 +742,11 @@ class PolicyValueMCTS:
         nodes = [children[m] for m in moves]
 
         if temperature <= 0:
-            chosen_move, val = self._pick_best_greedy(moves, nodes, root_eval)
+            # Bật đa dạng khai cuộc tinh hoa trong 6 nước đầu (<= fullmove 6); trung/tàn cuộc 100% greedy.
+            use_opening_variety = board.fullmove_number <= 6
+            chosen_move, val = self._pick_best_greedy(
+                moves, nodes, root_eval, opening_variety=use_opening_variety
+            )
             self._last_chosen_move = chosen_move
             return chosen_move, val
 

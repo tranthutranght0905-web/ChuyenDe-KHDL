@@ -120,6 +120,16 @@ export type GameRecord = GameRecordCreate & {
   plies: number
 }
 
+export type LearnHistoryResponse = {
+  games_used: number
+  winning_moves: number
+  epochs: number
+  initial_loss: number
+  final_loss: number
+  checkpoint: string
+  elapsed_sec: number
+}
+
 // Hàm fetch dùng chung cho mọi endpoint.
 // - Luôn gửi header JSON.
 // - Nếu HTTP status không OK: cố đọc {"detail": "..."} do FastAPI trả về
@@ -197,7 +207,7 @@ export const api = {
         last_move: options?.lastMove ?? null,
         lookahead: options?.lookahead ?? 1,
         mcts_simulations: options?.mctsSimulations ?? 0,
-        max_time_sec: options?.maxTimeSec ?? 0.04,
+        max_time_sec: options?.maxTimeSec ?? 0.12,
       }),
     }),
 
@@ -242,5 +252,11 @@ export const api = {
   clearGames: () =>
     request<{ deleted_count: number }>('/api/games', {
       method: 'DELETE',
+    }),
+
+  learnFromHistory: (epochs = 2, lr = 5e-5) =>
+    request<LearnHistoryResponse>('/api/games/learn', {
+      method: 'POST',
+      body: JSON.stringify({ epochs, lr }),
     }),
 }

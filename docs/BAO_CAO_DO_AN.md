@@ -5,7 +5,7 @@
 **Công nghệ:** Python 3.12 · PyTorch · python-chess · FastAPI · React + TypeScript + Tailwind CSS
 **Mục tiêu:** Học có giám sát (supervised learning) từ dữ liệu ván đấu người (Lichess), dự đoán **nước đi tốt nhất (Policy)** và **đánh giá thế cờ (Value)**.
 
-> Tài liệu này phản ánh đúng kết quả của mã nguồn kèm theo. Mọi số liệu (số ván, số thế cờ, loss, độ chính xác) đều được trích từ lần chạy thật trên dữ liệu Lichess 2013-01.
+> Tài liệu này phản ánh đúng kết quả của mã nguồn kèm theo. Mọi số liệu (số ván, số thế cờ, loss, độ chính xác) đều được trích từ các lần chạy thật trên dữ liệu Lichess (`lichess_2013-01` cho các mốc thử nghiệm và **`lichess_2015-01`, 150.000 ván Elo ≥ 2000** cho bản **`grandmaster`** hiện hành).
 
 ---
 
@@ -34,12 +34,12 @@ Cờ vua là bài toán kinh điển của trí tuệ nhân tạo: không gian t
 **Mục tiêu**
 1. Xây dựng pipeline dữ liệu: PGN → tensor, mã hoá bàn cờ và nước đi, chia tập chống rò rỉ.
 2. Thiết kế mạng CNN dư (ResNet) với hai đầu ra Policy (4096 nước) và Value (scalar).
-3. Huấn luyện, tối ưu và đánh giá trên cả cấu hình nhẹ (CPU, 3.000 ván) lẫn cấu hình mở rộng (Colab T4 GPU, 30.000 ván, `128×8`).
+3. Huấn luyện, tối ưu và đánh giá tiến hoá qua 4 mốc: Baseline CPU (3.000 ván, `64×6`), Colab T4 (`fast_strong` 30.000 ván, `128×8`), Colab Pro (`max_power` 100.000 ván, `128×10`) và phiên bản **`grandmaster`** (Colab Pro L4 GPU, **150.000 ván Elo ≥ 2000**, **SE-ResNet `192×12`**, 10 epochs) kết hợp **AlphaZero Self-Play RL** và **Batched MCTS**.
 4. Tích hợp thuật toán tìm kiếm thuần Policy–Value (**Smart Lookahead 1-ply** và **MCTS PUCT kiểu AlphaZero** — không dùng Minimax, không Alpha–Beta, không bảng điểm quân thủ công).
 5. Triển khai thành ứng dụng web 5 phân hệ (REST API FastAPI + React UI: **Play, Analyze, History, Train, Model**).
 
 **Phạm vi**
-- Dữ liệu: dump chuẩn của Lichess (tháng 2013-01), lọc Elo ≥ 1500 (baseline CPU 3.000 ván) và Elo ≥ 1600 (bản mở rộng GPU 30.000 ván).
+- Dữ liệu: dump chuẩn của Lichess — các mốc thử nghiệm dùng `2013-01` (3k / 30k / 100k ván), còn **bản chính thức `grandmaster` hiện hành dùng `lichess_2015-01.pgn.zst` (>1,4 triệu ván), lọc 150.000 ván cao thủ Elo ≥ 2000 (~10,4 triệu thế cờ)**.
 - Học có giám sát thuần (chưa dùng self-play reinforcement learning); suy luận hỗ trợ **Policy-only**, **Smart Lookahead 1-ply** và **MCTS (PUCT)**.
 - Phần cứng thực nghiệm: **CPU** (kiểm thử/baseline) và **Google Colab Tesla T4 GPU** (bản checkpoint hiện hành `checkpoints/best.pt`).
 
@@ -96,13 +96,13 @@ Với mỗi thế cờ, nhãn Value lấy từ **kết quả ván đấu**, quy 
 ## 1.5. Chuẩn bị dữ liệu
 
 ### 1.5.1. Nguồn dữ liệu
-Sử dụng **Lichess Open Database** — dump chuẩn tháng 2013-01:
+Sử dụng **Lichess Open Database** — bản chính thức **`grandmaster`** dùng dump chuẩn tháng **2015-01** (>1,4 triệu ván xếp hạng để đủ lọc 150.000 ván Elo ≥ 2000):
 
 ```
-https://database.lichess.org/standard/lichess_db_standard_rated_2013-01.pgn.zst
+https://database.lichess.org/standard/lichess_db_standard_rated_2015-01.pgn.zst
 ```
 
-Kích thước tải về: **17.8 MB** (nén `.zst`), lưu tại `data/raw/lichess_2013-01.pgn.zst`. Ngoài ra dự án có `data/sample_games.pgn` (4 ván nổi tiếng: Opera, Immortal, Evergreen, Réti–Tartakower) để chạy thử offline không cần mạng.
+Kích thước tải về: **~200 MB** (nén `.zst`), lưu tại `data/raw/lichess_2015-01.pgn.zst` *(các mốc baseline nhẹ trước đó dùng `lichess_2013-01.pgn.zst` 17.8 MB)*. Ngoài ra dự án có `data/sample_games.pgn` (4 ván nổi tiếng: Opera, Immortal, Evergreen, Réti–Tartakower) để chạy thử offline không cần mạng.
 
 ### 1.5.2. Pipeline tiền xử lý
 ```
@@ -259,17 +259,17 @@ class ChessPolicyValueNet(nn.Module):
 
 ### 2.2.3. Cấu hình mô hình và số tham số
 
-| Siêu tham số | Bản Baseline (CPU) | Bản Chính thức hiện hành (Colab T4 GPU) |
-|--------------|--------------------|-----------------------------------------|
-| `in_channels` | 15 | 15 |
-| `channels` (độ rộng) | 64 | **128** |
-| `num_res_blocks` (độ sâu) | 6 | **8** |
-| `policy_size` | 4096 | 4096 |
-| `dropout` | 0.0 | 0.0 |
-| **Tổng tham số** | **985,479** (~1.0 M) | **2,913,927** (~2.91 M) |
+| Siêu tham số | Baseline (CPU) | `fast_strong` (T4) | `max_power` (Pro) | **`grandmaster` (Hiện hành · L4)** |
+|--------------|----------------|--------------------|-------------------|------------------------------------|
+| `in_channels` | 15 | 15 | 15 | **15** |
+| `channels` (độ rộng) | 64 | 128 | 128 | **192** |
+| `num_res_blocks` (độ sâu) | 6 | 8 | 10 | **12** |
+| `use_se` (SE-ResNet Lc0) | `False` | `False` | `False` | **`True` (`se_reduction=8`)** |
+| `policy_size` | 4096 | 4096 | 4096 | **4096** |
+| **Tổng tham số** | **985,479** (~1.0 M) | **2,913,927** (~2.91 M) | **3,504,775** (~3.50 M) | **8,702,119** (~8.70 M) |
 
 ## 2.3. Kết luận chương 2
-Dữ liệu có cấu trúc rõ ràng, tín hiệu mạnh ở khai cuộc (`e4`/`d4`). Kiến trúc ResNet Policy–Value linh hoạt cho phép chạy bản nhẹ (~1M tham số) trên CPU và mở rộng mượt mà lên bản `128×8` (~2.91M tham số) trên GPU T4 mà không phải thay đổi mã nguồn suy luận.
+Dữ liệu có cấu trúc rõ ràng, tín hiệu mạnh ở khai cuộc (`e4`/`d4`). Kiến trúc ResNet / **SE-ResNet (Squeeze-and-Excitation chuẩn Leela Chess Zero)** linh hoạt cho phép chạy bản nhẹ (~1M tham số) trên CPU và mở rộng mượt mà lên **`192×12` SE-ResNet (~8,70M tham số)** trên GPU Colab Pro mà không cần thay đổi mã nguồn suy luận.
 
 ---
 
@@ -284,88 +284,80 @@ Kết hợp hai thành phần:
 loss = CrossEntropy(policy_logits, nước_đi_thực_tế)  +  λ · MSE(value_pred, kết_quả_ván)
 ```
 
-với `λ = value_loss_weight = 0.5`.
+với `λ = value_loss_weight = 1.0`.
 
-### 3.1.2. Siêu tham số (config `lichess.yaml`)
+### 3.1.2. Siêu tham số huấn luyện chính thức (`grandmaster` — Colab Pro L4 GPU)
 
 | Thành phần | Giá trị |
 |-----------|---------|
-| Bộ tối ưu | Adam |
-| Learning rate | 1e-3 |
-| Weight decay | 1e-4 |
+| Nguồn dữ liệu | `data/raw/lichess_2015-01.pgn.zst` (>1,4 triệu ván) |
+| Lọc chất lượng | **150.000 ván Elo ≥ 2000** (~10,4 triệu thế cờ) |
+| Kiến trúc mạng | **SE-ResNet `192 × 12`** (`8,702,119` tham số, `use_se=True`) |
+| Bộ tối ưu | Adam (`lr = 1e-3`, `weight_decay = 1e-4`) |
 | LR scheduler | Cosine Annealing |
-| Batch size | 256 |
-| Epochs | 8 |
-| Gradient clipping | 1.0 (norm) |
-| `value_loss_weight` | 0.5 |
-| Augmentation | Lật bàn + đổi màu (colour-mirror) |
-| Chia tập | 191,650 train / 10,157 val thế cờ |
-| Seed | 42 |
+| Batch size & Precision | `512` · Mixed Precision **AMP FP16** |
+| Epochs | **10** (hỗ trợ `--resume auto` từ `last.pt`) |
+| Gradient clipping | `1.0` (norm) |
+| `value_loss_weight` | `1.0` |
+| Augmentation | Lật bàn + đổi màu (colour-mirror, 50%) |
+| Chia tập | 95% train / 5% val theo `game_id` (~9,95M train / ~520k val thế cờ) |
+| Seed | `42` |
 
 ### 3.1.3. Kỹ thuật tối ưu hoá
-1. **Chia tập theo ván** để tránh rò rỉ dữ liệu.
+1. **Chia tập theo ván (`split_by_game`)** để tuyệt đối tránh rò rỉ dữ liệu.
 2. **Augmentation đối xứng**: bàn cờ có tính đối xứng dưới phép "lật ngang + đổi màu" → nhân đôi hiệu dụng dữ liệu, giúp mạng bất biến màu.
 3. **Masking nước hợp lệ** ở lúc suy luận: đặt logits nước sai = `-inf` trước softmax.
-4. **Gradient clipping** + **Cosine LR** để hội tụ ổn định.
-5. **Early stopping** (patience = 3) và lưu checkpoint tốt nhất.
+4. **Mixed Precision AMP FP16 + Gradient clipping + Cosine LR** giúp hội tụ mượt mà trên GPU L4/A100.
+5. **Early stopping (`patience = 4`)** và tự động lưu `best.pt` / `last.pt` sau mỗi epoch lên Google Drive.
 
 ### 3.1.4. Thời gian huấn luyện
-Trên CPU: **~4.5 phút/epoch**, tổng **~36 phút** cho 8 epoch. Checkpoint `best.pt` lưu epoch tốt nhất.
+Trên **Google Colab Pro NVIDIA L4 GPU**: **~29 phút/epoch** (~19.450 step/epoch), tổng **~4,8 giờ** cho đủ 10 epoch. Checkpoint `best.pt` (104,6 MB) lưu epoch tốt nhất (Epoch 10).
 
-## 3.2. Kết quả huấn luyện theo epoch
-
-| Epoch | Train loss | Train top-1 | Val loss | **Val top-1** | Val top-3 | Val MAE |
-|:-----:|:----------:|:-----------:|:--------:|:-------------:|:---------:|:-------:|
-| 1 | 5.783 | 10.9% | 4.825 | 16.7% | 31.4% | 0.903 |
-| 2 | 4.261 | 19.5% | 4.136 | 19.6% | 36.9% | 0.878 |
-| 3 | 3.748 | 23.1% | 3.876 | 21.6% | 40.4% | 0.849 |
-| 4 | 3.461 | 25.9% | 3.704 | 22.7% | 42.5% | 0.856 |
-| 5 | 3.251 | 28.6% | 3.592 | 24.0% | 44.3% | 0.844 |
-| 6 | 3.075 | 31.1% | 3.517 | 24.8% | 45.6% | 0.823 |
-| 7 | 2.930 | 33.5% | 3.447 | 25.8% | 46.9% | 0.824 |
-| **8** | **2.835** | **35.2%** | **3.418** | **26.2%** | **47.2%** | **0.810** |
-
-**Nhận xét (Baseline CPU — 3.000 ván, 64×6, 8 epochs)**
-- Cả train và val đều giảm đều đặn → mô hình học ổn định, đạt **Val top-1 = 26.2%**, **Val top-3 = 47.2%**, **Val loss = 3.418**, **Value MAE = 0.810**.
-
-### 3.2.2. Kết quả huấn luyện bản nâng cấp hiện hành (Colab Tesla T4 GPU — 30.000 ván, `128×8`, AMP FP16)
-
-Để nâng cao chất lượng suy luận cho MCTS, mô hình được mở rộng lên **`128` kênh × `8` ResidualBlock (`2,913,927` tham số)**, lọc **`30,000` ván Elo ≥ 1600** (~2 triệu thế cờ), `batch_size = 512`, `value_loss_weight = 1.0`, `amp = true` trên Google Colab T4 GPU (`train_colab.ipynb`):
+## 3.2. Kết quả huấn luyện theo epoch (`grandmaster` — 150.000 ván Elo ≥ 2000, SE-ResNet `192×12`)
 
 | Epoch | Train loss | Train top-1 | Val loss | Val policy | Val value | **Val top-1** | **Val top-3** | Val MAE |
 |:-----:|:----------:|:-----------:|:--------:|:----------:|:---------:|:-------------:|:-------------:|:-------:|
-| 1 | 4.208 | 24.3% | 3.558 | 2.719 | 0.839 | 30.6% | 53.2% | 0.836 |
-| 2 | 3.364 | 32.7% | 3.329 | 2.482 | 0.847 | 34.0% | 58.3% | 0.835 |
-| 3 | 3.180 | 35.5% | 3.168 | 2.368 | 0.800 | 36.1% | 61.1% | 0.816 |
-| **4** | **3.063** | **37.3%** | **3.104** | **2.285** | **0.820** | **37.5%** | **62.9%** | **0.813** |
+| 1 | 3.359 | 34.1% | 3.045 | 2.225 | 0.819 | 38.3% | 64.4% | 0.824 |
+| 2 | 2.969 | 39.2% | 2.956 | 2.135 | 0.821 | 39.0% | 66.4% | 0.827 |
+| 3 | 2.893 | 40.4% | 2.883 | 2.083 | 0.800 | 40.9% | 67.7% | 0.815 |
+| 4 | 2.838 | 41.2% | 2.843 | 2.039 | 0.804 | 41.1% | 68.4% | 0.818 |
+| 5 | 2.704 | 43.4% | 2.706 | 1.911 | 0.795 | 43.4% | 71.1% | 0.809 |
+| 6 | 2.656 | 44.2% | 2.711 | 1.873 | 0.837 | 44.0% | 71.9% | 0.816 |
+| 7 | 2.603 | 45.1% | 2.613 | 1.827 | 0.786 | 45.1% | 73.0% | 0.801 |
+| 8 | 2.543 | 46.3% | 2.553 | 1.768 | 0.785 | 46.2% | 74.3% | 0.800 |
+| 9 | 2.484 | 47.5% | 2.500 | 1.720 | 0.780 | 47.2% | 75.3% | 0.796 |
+| **10** | **2.438** | **48.5%** | **2.467** | **1.688** | **0.779** | **47.97%** | **75.99%** | **0.793** |
 
-**Nhận xét bước nhảy vọt (Bản GPU 30k ván vs Baseline CPU 3k ván):**
-- **`Val top-1`** nhảy từ **26.2% → 37.5%** (+11.3 điểm %); **`Val top-3`** nhảy từ **47.2% → 62.9%** (+15.7 điểm %).
-- **`Val policy loss`** giảm mạnh từ **2.999 → 2.285** (perplexity giảm từ ~20.1 xuống chỉ còn **~9.8** nước!).
-- Chênh lệch giữa Train (`37.3%`) và Validation (`37.5%`) gần như bằng 0 → mô hình tổng quát hoá cực tốt, không bị overfitting.
+**Nhận xét bản `grandmaster` (SE-ResNet `192×12`, 150k ván Elo ≥ 2000):**
+- **`Val top-1`** đạt **`47.97%`** và **`Val top-3`** đạt **`75.99%`** (hơn 3/4 số thế cờ nước đi chuẩn cao thủ nằm trong Top 3 của AI!).
+- **`Val policy loss`** giảm sâu từ `2.225` xuống **`1.688`** (perplexity chỉ còn **~5.4 nước**), **`Value MAE`** giảm xuống **`0.793`**.
+- Khoảng cách giữa Train (`48.5%`) và Validation (`47.97%`) chỉ là `0.55%` → mô hình 8,7 triệu tham số hội tụ cực đẹp, không overfitting.
+- Tích hợp thêm vòng lặp **AlphaZero Self-Play RL** (`scripts/train_alphazero.py`) kèm **Arena Gating**: tự động từ chối ứng viên yếu hơn (`REJECTED -> Giữ nguyên best model`) để chống suy giảm mô hình (*catastrophic forgetting*).
 
 ## 3.3. Đánh giá mô hình
 
 ### 3.3.1. Độ chính xác dự đoán nước đi (Move Prediction Accuracy)
-- Bản hiện hành (`checkpoints/best.pt`, Colab Epoch 4): **Val Top-1 = 37.5%**, **Val Top-3 = 62.9%**.
-- So với đoán ngẫu nhiên trên 4096 lớp (~0.024%) → cao hơn gấp **~1.540 lần**; so với chọn ngẫu nhiên nước hợp lệ (~3.3%) → cao hơn gấp **~11.4 lần**.
+- Bản hiện hành (`checkpoints/best.pt`, `grandmaster` Epoch 10): **`Val Top-1 = 47.97%`**, **`Val Top-3 = 75.99%`**.
+- So với đoán ngẫu nhiên trên 4096 lớp (~0.024%) → cao hơn gấp **~1.965 lần**; so với chọn ngẫu nhiên nước hợp lệ (~3.3%) → cao hơn gấp **~14.5 lần**.
 
 ### 3.3.2. Kiểm chứng định tính trên thế cờ xuất phát
-Cho thế cờ ban đầu, mô hình hiện hành (`2.91M` tham số) dự đoán:
+Cho thế cờ ban đầu, mô hình hiện hành **`grandmaster` (`8,702,119` tham số, `best.pt`)** dự đoán chính xác 4 khai cuộc chuẩn Đại kiện tướng:
 
 | Hạng | Nước | Xác suất |
 |:----:|------|:--------:|
-| 1 | `e4` | **58.6%** |
-| 2 | `d4` | **19.2%** |
-| 3 | `e3` | 6.3% |
-| 4 | `g3` | 3.2% |
-| 5 | `c4` | 2.7% |
-
-Phân bố `e4` (58.6%) khớp sát với thực tế dữ liệu Lichess (`58.0%`).
+| 1 | `e4` | **46.6%** |
+| 2 | `d4` | **27.5%** |
+| 3 | `Nf3` | **7.0%** |
+| 4 | `c4` | **4.1%** |
+| 5 | `e3` | 3.2% |
 
 ### 3.3.3. Đánh giá Value & Kiểm chứng lợi thế quân
-- MAE trên tập validation đạt **0.813** (bản GPU 4 epoch) và **0.810** (bản CPU 8 epoch).
-- Kiểm chứng chiều ưu thế lực lượng trên `best.pt` hiện hành: Trắng hơn 1 Hậu (`+0.116`) > Thế xuất phát (`+0.050`) > Trắng kém 1 Hậu (`-0.007`) — đúng chiều ưu thế, dù biên độ còn hẹp do đặc thù nhiễu của nhãn kết quả cuối ván.
+- MAE trên tập validation đạt **`0.793`** (Epoch 10).
+- Kiểm chứng chiều ưu thế lực lượng trực tiếp trên `checkpoints/best.pt` (`grandmaster` SE-ResNet):
+  - **Trắng hơn 1 Hậu:** **`+0.6515`**
+  - **Thế xuất phát cân bằng:** **`+0.0233`** *(ưu thế nhẹ đi trước của Trắng)*
+  - **Trắng kém 1 Hậu:** **`-0.6635`**
+- Kết quả đối xứng gần như tuyệt đối (`+0.65` vs `-0.66`), chứng tỏ Value Head của SE-ResNet đã **tự học được giá trị quân và ưu thế thế trận thực sự** mà không cần bất kỳ bảng điểm quân thủ công nào.
 
 ### 3.3.4. Thuật toán suy luận thuần Policy–Value & Đấu đối kháng
 Hệ thống triển khai **3 chế độ suy luận thuần Deep Learning** (tuyệt đối **không dùng Minimax, không Alpha–Beta, không bảng điểm quân thủ công**):
@@ -395,7 +387,7 @@ Kết quả được tổng hợp theo điểm chuẩn cờ vua (thắng = 1, ho
 3. Mô hình học có giám sát từ ván đấu con người → trần sức mạnh bị giới hạn bởi chất lượng dữ liệu Lichess (chưa có Self-Play Reinforcement Learning).
 
 ## 3.5. Kết luận chương 3
-Việc nâng quy mô lên **30.000 ván** và mạng **`128×8` (~2.91M tham số)** trên Colab GPU T4 đã nâng **`Val Top-1`** lên **37.5%** và **`Val Top-3`** lên **62.9%**. Kết hợp cùng **Smart Lookahead 1-ply** và **MCTS (PUCT) thuần Policy–Value**, hệ thống đạt tỉ lệ thắng **100%** trước Random Bot và đủ vững chắc để triển khai ứng dụng hoàn chỉnh ở chương 4.
+Việc nâng quy mô lên **150.000 ván cao thủ Elo ≥ 2000** và kiến trúc **SE-ResNet `192×12` (~8,70M tham số)** trên Colab Pro GPU L4 đã đẩy **`Val Top-1`** lên **`47.97%`** và **`Val Top-3`** lên **`75.99%`**. Kết hợp cùng **Batched MCTS (Virtual Loss + FPU + Mate Solver + Tree Reuse + Smart Opening Variety)** và vòng lặp **AlphaZero Self-Play RL + Arena Gating**, hệ thống đạt tỉ lệ thắng **100%** trước Random Bot và đủ vững chắc để triển khai ứng dụng hoàn chỉnh ở chương 4.
 
 ---
 
@@ -415,8 +407,8 @@ Việc nâng quy mô lên **30.000 ván** và mạng **`128×8` (~2.91M tham s�
                                                           └───────────────┬──────────────┘
                                                                           │ PyTorch
                                                           ┌───────────────▼──────────────┐
-                                                          │  ChessPolicyValueNet (128×8) │
-                                                          │  checkpoints/best.pt (2.91M) │
+                                                          │  SE-ResNet (192×12, 8.7M) │
+                                                          │  checkpoints/best.pt (8.70M) │
                                                           └──────────────────────────────┘
 ```
 
@@ -487,29 +479,29 @@ python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 10 -
 ```
 
 ## 4.5. Kiểm thử và chất lượng
-- **29/29 test pass** bằng `pytest`, bao gồm: biểu diễn bàn cờ 15 kênh, mã hoá/giải mã nước đi, mask hợp lệ, đối xứng mirror, forward của mạng, **Smart Lookahead 1-ply** (giải `Rd8#`, tránh tự sát), **MCTS PUCT** (giải chiếu hết 1 nước và 2 nước bắt buộc `Rd8+ Rxd8 Rxd8#`), pipeline dataset chống rò rỉ, và toàn bộ endpoint API (kể cả `/api/games` CRUD).
+- **40/40 test pass** bằng `pytest` (33 test core & AlphaZero + 7 test API), bao gồm: biểu diễn bàn cờ 15 kênh, mã hoá/giải mã nước đi, mask hợp lệ, đối xứng mirror, forward của mạng **ResNet & SE-ResNet**, **Smart Lookahead 1-ply**, **Batched MCTS PUCT** (Virtual Loss, FPU, Tree Reuse, Proven Mate Solver giải chiếu hết 1–2 nước và né tự sát), vòng lặp **AlphaZero Self-Play RL & Arena**, pipeline dataset chống rò rỉ, và toàn bộ endpoint API (kể cả `/api/games` CRUD và `/api/games/learn`).
 - Frontend: `tsc --noEmit` và `npm run build` đều sạch không lỗi.
 
 ## 4.6. Kết quả đạt được
-1. Pipeline dữ liệu hoàn chỉnh: Lichess PGN → tensor 15 kênh, nhãn Policy/Value, chia tập theo ván chống Data Leakage.
-2. Mạng Policy–Value mở rộng lên `128×8` (**2.913.927 tham số**) huấn luyện trên Colab T4 GPU (30.000 ván, 4 epochs): **`Val Top-1 = 37.5%`**, **`Val Top-3 = 62.9%`**, **`Val Loss = 3.104`**, **`Value MAE = 0.813`**.
-3. Tích hợp trọn vẹn **Smart Lookahead 1-ply** và **MCTS (PUCT) thuần Policy–Value** (không dùng Minimax, Alpha–Beta hay bảng điểm quân), thắng **100%** trước Random Bot.
-4. Ứng dụng web 5 phân hệ (**Play / Analyze / History + Replay / Train / Model**) kèm kiểm thử 29/29 pass và notebook GPU Colab/Kaggle.
+1. Pipeline dữ liệu hoàn chỉnh: Lichess PGN (`2015-01`, Elo ≥ 2000) → tensor 15 kênh, nhãn Policy/Value, chia tập theo ván chống Data Leakage, hỗ trợ `--resume auto` tự động huấn luyện tiếp từ `last.pt`.
+2. Kiến trúc **SE-ResNet `192×12` (`8,702,119` tham số, chuẩn Leela Chess Zero)** huấn luyện trên Colab Pro L4 GPU (150.000 ván Elo ≥ 2000, 10 epochs): **`Val Top-1 = 47.97%`**, **`Val Top-3 = 75.99%`**, **`Val Loss = 2.467`**, **`Value MAE = 0.793`**.
+3. Tích hợp trọn vẹn **Batched MCTS (PUCT + Virtual Loss + FPU + Mate Solver + Tree Reuse + Smart Opening Variety)** thuần Policy–Value (không dùng Minimax, Alpha–Beta hay bảng điểm quân) và vòng lặp **AlphaZero Self-Play RL + Arena Gating**.
+4. Ứng dụng web 5 phân hệ (**Play** với click hiện nước hợp lệ & chế độ MCTS tối ưu mạnh nhất / **Analyze** / **History + Replay + Learn from Wins** / **Train** / **Model**), tích hợp **Lichess Bot API (`scripts/lichess_bot.py`)** tự bắt kèo online, chia sẻ mạng LAN Wi-Fi (`--host 0.0.0.0`), kèm **40/40 test pass**.
 
 ## 4.7. Hạn chế
-- Nhãn Value học từ kết quả cuối ván vẫn còn nhiễu (`MAE ≈ 0.81`), chưa dùng nhãn Value chất lượng cao từ engine distillation.
+- Nhãn Value học từ kết quả cuối ván vẫn còn nhiễu (`MAE ≈ 0.79`), chưa dùng nhãn Value từ engine distillation (Lichess `[%eval]`).
 - Chưa mã hoá riêng phong cấp dưới Hậu và các kênh quyền nhập thành / *en passant* / lịch sử nhiều nước.
-- MCTS chạy trên CPU giới hạn ở ~64–160 mô phỏng mỗi nước để giữ độ trễ tương tác mượt mà.
+- Do giới hạn phần cứng 1 GPU Colab, số ván AlphaZero Self-Play còn nhỏ so với tập Lichess 150k ván nên cần nhiều vòng lặp hơn để bản Self-Play vượt qua bản nền Grandmaster.
 
 ## 4.8. Hướng phát triển
-1. **Reinforcement Learning (Self-Play)** kết hợp trực tiếp với MCTS (PUCT) đã cài đặt để vượt trần dữ liệu con người.
-2. **Dataset giá trị chất lượng cao** (`Chess-Alpha-700K` / Lichess `[%eval]`) để Value Head phân biệt sắc bén lợi thế chiến thuật.
-3. **Mở rộng biểu diễn bàn cờ & nước đi**: bổ sung kênh nhập thành, *en passant*, lịch sử 8 nước và không gian 4.672 lớp chuẩn AlphaZero.
-4. **Tối ưu tốc độ MCTS**: batching nhiều lá MCTS (Virtual Loss) trên GPU và biên dịch ONNX/TorchScript.
-5. **Đóng gói triển khai**: Docker và tích hợp đối kháng Stockfish ngay trong UI.
+1. **Background Pondering & ONNX Runtime:** Suy nghĩ ngầm trong lúc đối thủ đang tính toán và biên dịch ONNX tối ưu CPU để tăng tốc suy luận thêm 2–4 lần.
+2. **Dataset giá trị chất lượng cao** (Lichess `[%eval]` distillation) để Value Head phân biệt sắc bén lợi thế chiến thuật.
+3. **Mở rộng biểu diễn bàn cờ & nước đi:** bổ sung kênh nhập thành, *en passant*, lịch sử 8 nước và không gian 4.672 lớp chuẩn AlphaZero.
+4. **Tích hợp Syzygy Endgame Tablebase & Opening Book** để tối ưu hoá tuyệt đối khai cuộc và tàn cuộc.
+5. **Đóng gói triển khai:** Docker và triển khai cloud công khai.
 
 ## 4.9. Kết luận
-Đồ án đã hoàn thành trọn vẹn chu trình 4 giai đoạn từ chuẩn bị dữ liệu, thiết kế mô hình ResNet Policy–Value, huấn luyện mở rộng trên GPU T4 đạt **37.5% Top-1 / 62.9% Top-3**, đến tích hợp tìm kiếm **MCTS (PUCT)** thuần Deep Learning và triển khai ứng dụng web 5 phân hệ (**Play, Analyze, History, Train, Model**). Đây là hệ thống hoàn chỉnh, sẵn sàng mở rộng lên tự đấu Reinforcement Learning theo chuẩn AlphaZero.
+Đồ án đã hoàn thành trọn vẹn chu trình từ chuẩn bị dữ liệu quy mô lớn (150.000 ván cao thủ Elo ≥ 2000), thiết kế kiến trúc **SE-ResNet Policy–Value (`8,70M` tham số)** đạt **`47.97%` Top-1 / `75.99%` Top-3**, nâng cấp **Batched MCTS + AlphaZero Self-Play RL**, đến triển khai ứng dụng web 5 phân hệ kèm **Learn from Wins** và **Lichess Bot** đấu trực tuyến. Đây là hệ thống hoàn chỉnh, thuần Deep Learning & MCTS chuẩn AlphaZero/Lc0.
 
 ---
 
@@ -551,14 +543,14 @@ cd web; npm run dev                     # dev server (http://localhost:5173)
 
 ## PHỤ LỤC C — Bảng điều khiển (dashboard) chỉ số then chốt
 
-| Chỉ số | Baseline (CPU · 3k ván · 8 ep) | Hiện hành (Colab T4 · 30k ván · 4 ep) |
-|--------|-------------------------------|---------------------------------------|
-| Số ván huấn luyện | 3,000 (Elo ≥ 1500) | **30,000** (Elo ≥ 1600) |
-| Kiến trúc & tham số | `64×6` (`985,479`) | **`128×8` (`2,913,927`)** |
-| Val top-1 | 26.2% | **37.5%** |
-| Val top-3 | 47.2% | **62.9%** |
-| Val loss (Policy / Value) | 3.418 (`2.999 / 0.839`) | **3.104 (`2.285 / 0.820`)** |
-| Value MAE | 0.810 | **0.813** |
-| Suy luận nâng cao | Policy-only | **Smart Lookahead 1-ply & MCTS (PUCT)** |
-| Đối kháng vs Random | — | **100% (10/10 1-ply · 5/5 MCTS)** |
-| Kiểm thử | 21/21 pass | **29/29 pass** |
+| Chỉ số | Baseline (CPU · 3k ván) | `fast_strong` (T4 · 30k ván) | `max_power` (Pro · 100k ván) | **`grandmaster` (Hiện hành · L4 · 150k ván)** |
+|--------|-------------------------|------------------------------|------------------------------|-----------------------------------------------|
+| Số ván huấn luyện | 3,000 (Elo ≥ 1500) | 30,000 (Elo ≥ 1600) | 100,000 (Elo ≥ 1500) | **150,000 (Elo ≥ 2000, 10 epochs)** |
+| Kiến trúc & tham số | `64×6` (`985,479`) | `128×8` (`2,913,927`) | `128×10` (`3,504,775`) | **SE-ResNet `192×12` (`8,702,119`)** |
+| Val top-1 | 26.2% | 37.5% | 43.46% | **47.97%** |
+| Val top-3 | 47.2% | 62.9% | 71.03% | **75.99%** |
+| Val loss (Policy / Value) | 3.418 (`2.999 / 0.839`) | 3.104 (`2.285 / 0.820`) | 2.693 (`1.917 / 0.776`) | **2.467 (`1.688 / 0.779`)** |
+| Value MAE | 0.810 | 0.813 | 0.789 | **0.793** |
+| Suy luận nâng cao | Policy-only | Lookahead & MCTS | MCTS PUCT + AlphaZero | **Batched MCTS (Virtual Loss + FPU + Mate Solver + Tree Reuse)** |
+| Tính năng mở rộng | CLI | Web UI 5 trang | AlphaZero Self-Play RL | **Learn from Wins + Lichess Bot + Resume + LAN Wi-Fi** |
+| Kiểm thử | 21/21 pass | 29/29 pass | 35/35 pass | **40/40 pass** |

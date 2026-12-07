@@ -46,6 +46,8 @@ from .schemas import (
     DatasetInfo,
     GameRecord,
     GameRecordCreate,
+    LearnHistoryRequest,
+    LearnHistoryResponse,
     ModelInfo,
     MoveRequest,
     MoveResponse,
@@ -245,6 +247,20 @@ def create_app(games_history_path: Optional[Path] = None) -> FastAPI:
     def save_game(payload: GameRecordCreate) -> dict:
         """Lưu một ván đấu mới vào lịch sử."""
         return games_store.add_game(payload.model_dump())
+
+    @app.post("/api/games/learn", response_model=LearnHistoryResponse)
+    def learn_from_games(payload: LearnHistoryRequest = LearnHistoryRequest()) -> dict:
+        """Fine-tune nhẹ model hiện tại CHỈ từ các nước đi của bên thắng trong lịch sử."""
+        try:
+            return service.learn_from_winning_games(
+                games_store.list_games(),
+                epochs=payload.epochs,
+                lr=payload.lr,
+            )
+        except NoModelError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.delete("/api/games/{game_id}")
     def delete_game(game_id: str) -> dict:

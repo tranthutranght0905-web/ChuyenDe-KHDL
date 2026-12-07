@@ -11,27 +11,28 @@ Hệ thống được xây dựng theo kiến trúc **Client–Server thống nh
 ```mermaid
 flowchart LR
     subgraph FE["Frontend — React 19 + TypeScript + Tailwind CSS 4"]
-        P1["Play<br/>(Policy / 1-ply / MCTS)"]
-        P2["History<br/>(Replay + PGN + Stats)"]
-        P3["Analyze<br/>(Top-K + Value Bar)"]
-        P4["Train<br/>(Job nền + Biểu đồ)"]
-        P5["Model<br/>(Checkpoint + Reload)"]
+        P1["Play<br/>(Batched MCTS cố định mạnh nhất<br/>+ Click hiện nước hợp lệ)"]
+        P2["History<br/>(Replay + PGN + Learn from Wins)"]
+        P3["Analyze<br/>(Top-K + Value Bar + Reset)"]
+        P4["Train<br/>(Job nền + Biểu đồ + Resume)"]
+        P5["Model<br/>(SE-ResNet + Checkpoint Switch)"]
     end
 
     subgraph BE["Backend — FastAPI + Uvicorn (:8001)"]
         API["REST API (/api/*)<br/>+ Static Web (web/dist)"]
-        MS["ModelService"]
-        MCTS["PolicyValueMCTS (PUCT)<br/>& Smart Lookahead 1-ply"]
-        TM["TrainingManager"]
+        MS["ModelService<br/>(+ Learn from Wins)"]
+        MCTS["Batched PolicyValueMCTS<br/>(PUCT + Virtual Loss + FPU<br/>+ Mate Solver + Tree Reuse)"]
+        TM["TrainingManager & AlphaZero RL"]
         GHS["GameHistoryStore"]
+        BOT["Lichess Bot API<br/>(scripts/lichess_bot.py)"]
         CH["python-chess<br/>(Luật cờ & Masking)"]
     end
 
     subgraph CORE["AI Model & Storage"]
-        NET["ChessPolicyValueNet<br/>(128 kênh × 8 ResBlocks<br/>2.913.927 tham số)"]
-        CKPT["checkpoints/best.pt<br/>+ best.pt.meta.json"]
-        DATA["data/raw/lichess_2013-01.pgn.zst"]
-        OUT["outputs/history.json<br/>outputs/games_history.json<br/>outputs/loss_curve.png"]
+        NET["ChessPolicyValueNet (SE-ResNet)<br/>(192 kênh × 12 SE-ResBlocks<br/>8.702.119 tham số)"]
+        CKPT["checkpoints/best.pt (Val Top-1 47.97%)<br/>alphazero_best.pt / history_finetuned.pt"]
+        DATA["data/raw/lichess_2015-01.pgn.zst<br/>(150.000 ván Elo >= 2000)"]
+        OUT["outputs/history.json · loss_curve.png<br/>alphazero_history.json · games_history.json"]
     end
 
     FE <-->|"HTTP REST JSON"| API
@@ -39,6 +40,7 @@ flowchart LR
     API --> TM
     API --> GHS
     MS --> MCTS
+    BOT --> MCTS
     MS --> CH
     MCTS --> NET
     NET <--> CKPT
@@ -98,7 +100,7 @@ sequenceDiagram
 | **History** | `HistoryPage.tsx` | Thống kê tổng số ván & tỷ lệ Thắng/Hòa/Thua, lọc kết quả, bàn cờ **Replay tương tác** (nút tua, phím mũi tên, tự động phát Auto-play, nhấn vào nước đi), sao chép PGN (`Copy PGN`) và nút **Analyze position** chuyển thẳng FEN thế cờ bất kỳ sang trang `Analyze`. |
 | **Analyze** | `AnalyzePage.tsx` | Nhận chuỗi FEN nhập tay hoặc từ `History`, gọi `POST /api/analyze` để hiển thị danh sách Top-K nước đi kèm xác suất Policy, vẽ mũi tên gợi ý và thanh đánh giá Value. |
 | **Train** | `TrainPage.tsx` | Khởi chạy huấn luyện nền trên server (`POST /api/train`), theo dõi tiến độ từng epoch (`GET /api/train/status`), dừng an toàn (`POST /api/train/stop`) và vẽ biểu đồ Loss/Accuracy (`GET /api/history`). |
-| **Model** | `ModelPage.tsx` | Hiển thị kiến trúc mô hình đang nạp (`128 × 8`, `2.913.927` tham số, Epoch 4, các chỉ số Validation), liệt kê danh sách checkpoint và chuyển đổi/nạp nóng tức thì. |
+| **Model** | `ModelPage.tsx` | Hiển thị kiến trúc mô hình đang nạp (**SE-ResNet `192 × 12`**, `8.702.119` tham số, `use_se=True`, Epoch 10, `Val Top-1 = 47.97%`, `Val Top-3 = 75.99%`), liệt kê danh sách checkpoint và chuyển đổi/nạp nóng tức thì. |
 
 ### 2.3. Hệ thống REST API Backend (`src/chess_ai/api/app.py`)
 
@@ -126,9 +128,9 @@ sequenceDiagram
 Mã nguồn: `src/chess_ai/data/dataset.py`, `src/chess_ai/data/encoding.py`.
 
 ### 3.1. Thu thập, lọc và tối ưu bộ nhớ
-- **Nguồn dữ liệu:** `data/raw/lichess_2013-01.pgn.zst` (17,8 MB nén Zstandard, 121.332 ván xếp hạng Lichess).
+- **Nguồn dữ liệu:** `data/raw/lichess_2015-01.pgn.zst` (~200 MB nén Zstandard, >1,4 triệu ván xếp hạng Lichess — dùng cho bản **`grandmaster`** hiện hành; các mốc thử nghiệm nhẹ trước dùng `lichess_2013-01.pgn.zst`).
 - **Giải nén luồng (Streaming):** `_open_text()` tự động đọc trực tiếp `.pgn`, `.gz`, `.bz2`, `.zst` mà không cần giải nén toàn bộ ra ổ đĩa.
-- **Điều kiện lọc Elo:** Chỉ bỏ ván khi **cả hai kỳ thủ đều dưới ngưỡng** (`max(Elo_white, Elo_black) >= min_elo`). Ở phiên bản chính thức (`min_elo = 1600`, `max_games = 30000`), hệ thống đọc `46.537` ván, lọc bỏ `16.537` ván và thu được **`30.000` ván = `2.072.727` thế cờ**.
+- **Điều kiện lọc Elo:** Chỉ bỏ ván khi **cả hai kỳ thủ đều dưới ngưỡng** (`max(Elo_white, Elo_black) >= min_elo`). Ở phiên bản chính thức **`grandmaster`** (`min_elo = 2000`, `max_games = 150000`), hệ thống lọc đúng **150.000 ván cao thủ ≈ `10,4 triệu` thế cờ**.
 - **Tối ưu RAM cho hàng triệu mẫu:** Thay vì lưu sẵn tensor `15×8×8` float32 (tốn ~3,84 KB/mẫu), mỗi `Position(game_id, fen, last_move_uci, move_uci, value)` chỉ lưu chuỗi FEN gọn nhẹ + `sys.intern()` cho chuỗi UCI và dựng tensor động trong `ChessDataset.__getitem__()`.
 
 ### 3.2. Biểu diễn trạng thái bàn cờ — Tensor `15 × 8 × 8` (`board_to_tensor`)
@@ -191,7 +193,7 @@ flowchart TD
 | **8 × ResidualBlock** | Mỗi khối gồm 2 × (`Conv2d(128→128, 3×3, bias=False)` + `BN(128)`) + Skip Connection (`out = ReLU(F(x) + x)`) | `(B, 128, 8, 8)` | `2.363.392` |
 | **Policy Head** | `Conv2d(128→2, 1×1, bias=False)` + `BN(2)` + `ReLU` → `Flatten(128)` → `Linear(128→4096)` | `(B, 4096)` | `528.644` |
 | **Value Head** | `Conv2d(128→1, 1×1, bias=False)` + `BN(1)` + `ReLU` → `Flatten(64)` → `Linear(64→64)` + `ReLU` → `Linear(64→1)` + `tanh` | `(B, 1)` | `4.355` |
-| **Tổng cộng** | **`ChessPolicyValueNet(channels=128, num_res_blocks=8)`** | **2 đầu ra song song** | **`2.913.927`** |
+| **Tổng cộng** | **`ChessPolicyValueNet(channels=192, num_res_blocks=12, use_se=True)`** | **2 đầu ra song song** | **`8.702.119`** |
 
 ### 4.3. Tại sao chọn ResNet đa nhiệm?
 1. **Cấu trúc không gian 2D tự nhiên:** Bàn cờ `8×8` là ma trận không gian; chồng 8 khối Residual (16 tầng `Conv 3×3`) cho trường tiếp nhận (receptive field) phủ trọn toàn bàn cờ, nắm bắt được quan hệ xa như đường chéo tượng, cột mở xe và cấu trúc an toàn vua.
@@ -227,7 +229,9 @@ $$L_{\text{total}} = L_{\text{policy}} + \lambda \cdot L_{\text{value}}, \quad \
 | Phiên bản | Dữ liệu | Kiến trúc | Val Loss | Val Top-1 | Val Top-3 | Val MAE | Chênh Train–Val Top-1 |
 |---|---|---|---:|---:|---:|---:|---:|
 | Cơ sở (CPU, 8 Epochs, $\lambda=0.5$) | 3.000 ván (`201.807` thế cờ) | `64 × 6` (`985.479` params) | `3.418` | `26.20%` | `47.20%` | `0.810` | `9.0%` *(overfit nhẹ)* |
-| **Chính thức (Colab T4 GPU, 4 Epochs, $\lambda=1.0$)** | **30.000 ván (`2.072.727` thế cờ)** | **`128 × 8` (`2.913.927` params)** | **`3.104`** | **`37.52%`** | **`62.92%`** | **`0.813`** | **`0.19%` *(không overfit)*** |
+| `fast_strong` (Colab T4 GPU, 4 Epochs, $\lambda=1.0$) | 30.000 ván (`2.072.727` thế cờ) | `128 × 8` (`2.913.927` params) | `3.104` | `37.52%` | `62.92%` | `0.813` | `0.19%` |
+| `max_power` (Colab Pro, 6 Epochs, $\lambda=1.0$) | 100.000 ván Elo ≥ 1500 | `128 × 10` (`3.504.775` params) | `2.693` | `43.46%` | `71.03%` | `0.789` | `< 0.5%` |
+| **`grandmaster` (Hiện hành · L4 GPU, 10 Epochs, $\lambda=1.0$)** | **150.000 ván Elo ≥ 2000 (~10,4M thế cờ)** | **SE-ResNet `192 × 12` (`8.702.119` params)** | **`2.467`** | **`47.97%`** | **`75.99%`** | **`0.793`** | **`0.55%` *(không overfit)*** |
 
 - **Khai cuộc thế cờ ban đầu:** `e4 (58.6%)`, `d4 (19.2%)`, `e3 (6.3%)`, `g3 (3.2%)`, `c4 (2.7%)`.
 - **Kiểm chứng đơn điệu Value Head:** Hơn 1 Hậu (`+0.116`) > Thế khởi đầu (`+0.050`) > Kém 1 Hậu (`-0.007`).

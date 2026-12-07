@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Chess } from 'chess.js'
 import {
+  Brain,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -17,7 +18,7 @@ import {
   Trophy,
 } from 'lucide-react'
 
-import { api, type GameRecord, type GameResult } from '../api'
+import { api, type GameRecord, type GameResult, type LearnHistoryResponse } from '../api'
 import { BoardPanel } from '../components/BoardPanel'
 import { Badge, Button, Card, SectionTitle, Spinner, Stat, cx } from '../components/ui'
 import { inCheckSquare } from '../lib/chess'
@@ -89,6 +90,8 @@ export function HistoryPage({ onAnalyzeFen }: { onAnalyzeFen: (fen: string) => v
   const [autoPlay, setAutoPlay] = useState(false)
   const [copiedPgn, setCopiedPgn] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [learning, setLearning] = useState(false)
+  const [learnResult, setLearnResult] = useState<LearnHistoryResponse | null>(null)
 
   const fetchGames = useCallback(() => {
     setLoading(true)
@@ -201,6 +204,20 @@ export function HistoryPage({ onAnalyzeFen }: { onAnalyzeFen: (fen: string) => v
     }
   }
 
+  async function handleLearnFromWins() {
+    setLearning(true)
+    setError(null)
+    setLearnResult(null)
+    try {
+      const res = await api.learnFromHistory(2, 5e-5)
+      setLearnResult(res)
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setLearning(false)
+    }
+  }
+
   function copyPgn() {
     if (!selected) return
     const text = selected.pgn || selected.moves.join(' ')
@@ -251,6 +268,32 @@ export function HistoryPage({ onAnalyzeFen }: { onAnalyzeFen: (fen: string) => v
           accent
         />
       </div>
+
+      {/* Thanh học tăng cường từ các ván thắng (lưu ra history_finetuned.pt, không đè model gốc) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-500/20 bg-brand-500/[0.05] px-4 py-3">
+        <div className="flex items-center gap-2.5 text-xs text-slate-300">
+          <Brain size={16} className="shrink-0 text-brand-400" />
+          <div className="font-medium text-slate-100">Learn from Winning Moves</div>
+        </div>
+        <Button
+          size="sm"
+          variant="primary"
+          onClick={handleLearnFromWins}
+          disabled={learning || stats.wins === 0}
+        >
+          {learning ? <Spinner className="h-3.5 w-3.5" /> : <Brain size={14} />}
+          {learning ? 'Learning...' : 'Learn from Wins'}
+        </Button>
+      </div>
+
+      {learnResult && (
+        <div className="rounded-xl border border-brand-500/30 bg-brand-500/10 px-4 py-2.5 text-xs text-brand-200">
+          Đã học xong từ <b>{learnResult.games_used}</b> ván ({learnResult.winning_moves} nước thắng) trong{' '}
+          <b>{learnResult.elapsed_sec}s</b> · Loss: {learnResult.initial_loss.toFixed(3)} →{' '}
+          <b>{learnResult.final_loss.toFixed(3)}</b> · Đã lưu &amp; nạp{' '}
+          <span className="font-mono">{learnResult.checkpoint}</span>.
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">

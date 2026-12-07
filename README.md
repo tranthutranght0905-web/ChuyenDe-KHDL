@@ -1,136 +1,128 @@
-# Deep Learning cho Cờ vua — Policy & Value Network (PyTorch)
+# ♞ DeepChess — Chess AI Thuần Policy–Value (SE-ResNet + AlphaZero Self-Play + Batched MCTS)
 
-Dự án học có giám sát (**supervised learning**) xây dựng một mạng **Policy–Value**
-bằng **PyTorch** cho cờ vua, chạy trên **Python 3.12**. Mạng nhận thế cờ và dự đoán:
+Dự án xây dựng hệ thống cờ vua trí tuệ nhân tạo **100% thuần Deep Learning & MCTS kiểu AlphaZero / Leela Chess Zero (Lc0)** bằng **PyTorch** (Python 3.12) — **không sử dụng Minimax, cắt tỉa Alpha–Beta hay bảng điểm giá trị quân thủ công**.
 
-- **Policy** – nước đi tốt nhất (phân phối xác suất trên 4096 nước đi `ô_đi → ô_đến`).
-- **Value** – đánh giá thế cờ trong khoảng `[-1, 1]` theo góc nhìn bên đang đi.
+Mạng nơ-ron **SE-ResNet Policy–Value** (`ChessPolicyValueNet`) nhận thế cờ 15 kênh `(15, 8, 8)` và dự đoán đồng thời 2 đầu ra:
+- **Policy Head** — phân phối xác suất trên `4096` nước đi (`ô_đi × 64 + ô_đến`, tự động mask bỏ nước sai luật).
+- **Value Head** — đánh giá xác suất thắng/hoà/thua trong `[-1, 1]` theo góc nhìn bên đang đi.
 
-Huấn luyện từ dữ liệu ván đấu con người (`.pgn`, có thể nén `.gz/.bz2/.zst`) như các
-bản dump của **Lichess**. Khi suy luận hỗ trợ **3 chế độ thuần Policy–Value** (không
-dùng Minimax, không Alpha–Beta, không bảng điểm quân thủ công): **Policy-only**,
-**Smart Lookahead (1-ply)** và **MCTS (PUCT kiểu AlphaZero)**.
+> 📖 **Hướng dẫn chi tiết:** [`docs/HUONG_DAN.md`](docs/HUONG_DAN.md)  
+> 🧠 **Mô tả hệ thống & thuật toán:** [`docs/MO_TA_HE_THONG_VA_THUAT_TOAN.md`](docs/MO_TA_HE_THONG_VA_THUAT_TOAN.md)  
+> 📄 **Báo cáo đồ án 4 chương:** [`docs/BAO_CAO_DO_AN.md`](docs/BAO_CAO_DO_AN.md)  
+> 🎤 **Luồng thuyết trình:** [`docs/THUYET_TRINH_FLOW.md`](docs/THUYET_TRINH_FLOW.md)
 
-> 📖 **Hướng dẫn chi tiết từng bước (tiếng Việt): [`docs/HUONG_DAN.md`](docs/HUONG_DAN.md)**
->
-> 📄 **Báo cáo đồ án 4 chương (tiếng Việt): [`docs/BAO_CAO_DO_AN.md`](docs/BAO_CAO_DO_AN.md)**
->
-> 🎤 **Tài liệu luồng thuyết trình: [`docs/THUYET_TRINH_FLOW.md`](docs/THUYET_TRINH_FLOW.md)**
+---
+
+## 🏆 Kết quả huấn luyện thực tế (Colab Pro GPU)
+
+| Phiên bản | Dữ liệu Lichess | Kiến trúc mạng | Số tham số | Val Top-1 | Val Top-3 | Val Loss |
+|---|---|---|---|---:|---:|---:|
+| `fast_strong` | 30.000 ván (Elo ≥ 1600, 4 ep) | ResNet `128 × 8` | `2.913.927` | 37,50% | 62,90% | 3,104 |
+| `max_power` | 100.000 ván (Elo ≥ 1500, 6 ep) | ResNet `128 × 10` | `3.504.775` | 43,46% | 71,03% | 2,693 |
+| **`grandmaster`** *(hiện tại)* | **150.000 ván (Elo ≥ 2000, 10 ep)** | **SE-ResNet `192 × 12` (Lc0)** | **`8.702.119`** | **47,97%** | **75,99%** | **2,467** |
+
+- Trọng số tốt nhất lưu tại `checkpoints/best.pt` (kèm `best.pt.meta.json`), lịch sử & biểu đồ tại `outputs/history.json`, `outputs/loss_curve.png`.
+- Hỗ trợ **AlphaZero Self-Play RL** (`scripts/train_alphazero.py`) với **Dirichlet Noise + Replay Buffer + Soft-Target Loss + Arena Gating (ΔElo)** và tự động huấn luyện tiếp **`--resume auto`** từ `last.pt`.
+
+---
+
+## 🚀 Các kỹ thuật cốt lõi trong dự án
+
+1. **Kiến trúc SE-ResNet chuẩn Leela Chess Zero (`src/chess_ai/models/policy_value_net.py`):**
+   - Tích hợp khối **Squeeze-and-Excitation (`use_se=True`)** trong mỗi Residual Block giúp mạng tập trung chú ý toàn cục trên bàn cờ 8×8; tương thích ngược 100% với các checkpoint ResNet cũ (`use_se=False`).
+2. **Batched MCTS nâng cao (`src/chess_ai/evaluation/mcts.py`):**
+   - **Batched Neural Net Evaluation + Virtual Loss** (gom nhiều lá forward 1 lượt GPU/CPU).
+   - **First Play Urgency (FPU Reduction — chuẩn Lc0/KataGo)** & **Dynamic `c_puct` Scaling**.
+   - **Exact Proven Win / Loss Mate Solver Backup** (lan truyền chứng minh chiếu bí bắt buộc & né nước tự sát).
+   - **Cross-Move Tree Reuse + Persistent LRU Cache (8.192 thế cờ)** + **Dừng sớm toán học** + **Adaptive Time Budget**.
+   - **Smart Opening Variety:** Đa dạng khai cuộc tinh hoa ngay ở `temperature = 0` trong 6 nước đầu mà không giảm sức mạnh.
+3. **AlphaZero Self-Play RL & Arena Gating (`src/chess_ai/training/alphazero.py`, `src/chess_ai/evaluation/arena.py`):**
+   - Vòng lặp khép kín: Self-Play → Replay Buffer (có đối xứng bàn cờ) → Soft Cross-Entropy + MSE Loss → Arena đấu đối kháng đổi màu Trắng/Đen tính `ΔElo` (chỉ chấp nhận model mới khi vượt ngưỡng gating, chống suy giảm mô hình).
+4. **Human-in-the-Loop — Learn from Wins (`POST /api/games/learn`):**
+   - Cho phép AI fine-tune nhẹ (`lr = 5e-5`) **chỉ từ các nước đi của người chơi thắng AI** trong lịch sử, lưu riêng ra `checkpoints/history_finetuned.pt` (không ghi đè model gốc).
+5. **Lichess Bot Online (`scripts/lichess_bot.py`):**
+   - Kết nối trực tiếp model lên sàn **Lichess Bot API**, hỗ trợ `--upgrade` thành tài khoản BOT, tự nhận thách đấu và chế độ **`--auto-match`** tự tìm bot online theo khoảng Elo để đo Elo thực chiến công khai.
 
 ---
 
 ## ⚡ Bắt đầu nhanh
 
 ```powershell
-# 1. Cài phụ thuộc (Python 3.12)
+# 1. Cài phụ thuộc Python (Python 3.12)
 python -m pip install -r requirements.txt
+python -m pip install fastapi "uvicorn[standard]" httpx
 
-# 2. Kiểm thử (29 test: biểu diễn bàn cờ, mô hình, Lookahead, MCTS, dataset, API)
+# 2. Chạy toàn bộ kiểm thử tự động (40 tests: encoding, dataset, SE-ResNet, Batched MCTS, AlphaZero, API)
 python -m pytest -q
 
-# 3. Huấn luyện nhanh trên dữ liệu mẫu đi kèm (chỉ vài giây)
-python scripts/train.py --set train.epochs=5 model.channels=64 model.num_res_blocks=4
+# 3. Khởi động Web UI + Backend API (một cổng duy nhất http://127.0.0.1:8001)
+python scripts/serve.py
 
-# 4. Xem mô hình dự đoán nước đi cho thế cờ xuất phát
-python scripts/predict.py --checkpoint checkpoints/best.pt --top-k 5
-
-# 5. Cho máy đấu với đối thủ ngẫu nhiên (1-ply Lookahead hoặc MCTS PUCT)
-python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 10 --lookahead 1
-python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 10 --mcts 64
+# Hoặc mở cho người dùng chung mạng Wi-Fi truy cập (http://<IPv4_máy_bạn>:8001)
+python scripts/serve.py --host 0.0.0.0 --port 8001
 ```
+
+### Huấn luyện & đánh giá bằng CLI
+
+```powershell
+# Train Supervised Learning (hỗ trợ --resume auto nối tiếp từ last.pt)
+python scripts/train.py --config configs/lichess.yaml --resume auto
+
+# Train AlphaZero Self-Play RL (Warm-start từ best.pt)
+python scripts/train_alphazero.py --checkpoint checkpoints/best.pt --iterations 5 --games-per-iter 24 --mcts-sims 64 --lr 1e-4
+
+# Đấu kiểm thử với Random AI hoặc Stockfish giới hạn Elo
+python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 20 --mcts 64
+python scripts/play.py --checkpoint checkpoints/best.pt --vs stockfish --stockfish "engines/stockfish.exe" --stockfish-elo 1600 --games 10 --mcts 256
+
+# Đưa AI lên Lichess Bot online (tự bắt kèo bot khác)
+$env:LICHESS_TOKEN = "<TOKEN_LICHESS>"
+python scripts/lichess_bot.py --checkpoint checkpoints/best.pt --mcts 256 --movetime 1.0 --auto-match --min-elo 1300 --max-elo 2200 --rated
+```
+
+> Để huấn luyện trên GPU đám mây (Google Colab Pro A100/L4/T4), mở trực tiếp [`train_colab.ipynb`](train_colab.ipynb) — hỗ trợ sẵn preset **`grandmaster`** (`lichess_2015_01`, 150k ván Elo ≥ 2000, SE-ResNet `192×12`), tự lưu Google Drive và tự động `RESUME = True`.
 
 ---
 
-## 🖥️ Web UI (React + TypeScript + Tailwind)
+## 🖥️ Giao diện Web (React 19 + TypeScript + Tailwind CSS 4)
 
-Giao diện web để chơi, phân tích, xem lại lịch sử ván đấu và huấn luyện, giao tiếp với backend FastAPI (mặc định cổng **`8001`**).
-
+Build giao diện (chỉ cần chạy khi chỉnh sửa `web/src/`):
 ```powershell
-# 1. Cài phụ thuộc Python cho API (một lần)
-python -m pip install fastapi "uvicorn[standard]"
-
-# 2. Cài phụ thuộc frontend
-cd web; npm install; cd ..
-
-# 3a. Chế độ phát triển: chạy backend + frontend riêng (hot reload)
-python scripts/serve.py            # terminal 1 -> http://127.0.0.1:8001
-cd web; npm run dev                # terminal 2 -> http://localhost:5173
-
-# 3b. Hoặc build tĩnh rồi chỉ chạy backend (1 cổng duy nhất)
-cd web; npm run build; cd ..
-python scripts/serve.py            # mở http://127.0.0.1:8001
+cd web; npm install; npm run build; cd ..
 ```
 
-Năm màn hình:
-- **Play**: đấu với AI, chọn màu Trắng/Đen, chỉnh độ "sáng tạo" (`temperature`), chọn chế độ tìm kiếm (**Policy** / **1-ply** / **MCTS PUCT** + số simulations), tự động lưu ván hoặc bấm **Save** / **Resign**.
-- **Analyze**: top-k nước đi kèm xác suất + điểm Value + mũi tên trực quan + nạp FEN bất kỳ.
-- **History**: thống kê Thắng/Hoà/Thua, lọc kết quả, phát lại từng nước đi trên bàn cờ (hỗ trợ Auto-play & phím `←/→`), sao chép PGN và gửi thế cờ bất kỳ sang **Analyze**.
-- **Train**: cấu hình và chạy huấn luyện nền, xem biểu đồ loss/top-1 trực tiếp.
-- **Model**: thông tin checkpoint đang nạp (`2.913.927` tham số, `128×8`, `Val Top-1 = 37,5%`, `Val Top-3 = 62,9%`), chuyển đổi checkpoint và thông tin dataset.
-
-> Để huấn luyện nhanh trên GPU miễn phí (Google Colab / Kaggle), dùng sẵn notebook [`train_colab.ipynb`](train_colab.ipynb) hoặc [`train_kaggle.ipynb`](train_kaggle.ipynb).
+Gồm **5 trang chức năng**:
+- **Play:** Đấu trực tiếp với AI (cố định ở chế độ **Batched MCTS tối ưu mạnh nhất** + Smart Opening Variety). Bàn cờ hỗ trợ **kéo thả** và **bấm chọn quân hiện toàn bộ nước đi hợp lệ** (chấm tròn cho ô trống, vòng đỏ cho ô ăn quân), tự động lưu ván vào lịch sử.
+- **Analyze:** Phân tích thế cờ bất kỳ (nhập FEN, nút Reset), hiển thị Top-K nước đi kèm xác suất, mũi tên trực quan và thanh Value Bar.
+- **History:** Thống kê Thắng/Hoà/Thua, lọc kết quả, phát lại từng nước (Auto-play & phím `←/→`), sao chép PGN, gửi thế cờ sang Analyze, và nút **Learn from Wins** để AI học từ các ván người chơi thắng.
+- **Train:** Cấu hình và chạy huấn luyện nền ngay trên web kèm biểu đồ loss/top-1 trực tiếp.
+- **Model:** Xem thông tin checkpoint đang nạp (`channels`, `num_res_blocks`, `use_se`, số tham số, Val Top-1/Top-3/Loss), nạp chuyển đổi giữa các checkpoint (`best.pt`, `alphazero_best.pt`, `history_finetuned.pt`).
 
 ---
 
 ## 🗂️ Cấu trúc thư mục
 
-```
+```text
 deep-learning/
 ├── configs/
-│   ├── default.yaml            # Cấu hình mặc định (dữ liệu / mô hình / huấn luyện)
-│   └── lichess.yaml            # Cấu hình cho dump Lichess
+│   ├── default.yaml                  # Cấu hình mặc định (dữ liệu mẫu)
+│   └── lichess.yaml                  # Cấu hình cho dump Lichess
 ├── data/
-│   ├── sample_games.pgn        # 4 ván cờ nổi tiếng (chạy được ngay, không cần tải)
-│   ├── raw/                    # Dữ liệu thô tải về (Lichess .pgn.zst…)
-│   └── processed/              # (tuỳ chọn) dữ liệu đã xử lý
-├── src/chess_ai/               # Mã nguồn chính (package)
-│   ├── config.py               # Dataclass cấu hình + đọc YAML + override CLI
-│   ├── data/                   # encoding / dataset / download
-│   ├── models/                 # policy_value_net.py (ResNet 2 đầu ra)
-│   ├── training/               # metrics.py / trainer.py
-│   ├── evaluation/             # predict.py / mcts.py (PUCT) / play.py / plots.py
-│   ├── api/                    # FastAPI backend: app.py, service.py, game_history.py, training_manager.py
-│   └── utils/                  # Seed, chọn device, logging
-├── scripts/                    # train, evaluate, predict, play, serve, download…
-├── web/                        # 🖥️ React + TypeScript + Tailwind UI (Vite, 5 trang)
-├── tests/                      # pytest (29 tests)
-├── train_colab.ipynb           # Notebook huấn luyện trên Google Colab T4 GPU
-├── train_kaggle.ipynb          # Notebook huấn luyện trên Kaggle GPU
-├── checkpoints/                # Model lưu lại (.pt + .meta.json)
-└── outputs/                    # history.json, games_history.json, biểu đồ loss_curve.png
+│   ├── sample_games.pgn              # 4 ván cờ mẫu chạy thử nhanh
+│   └── raw/                          # Dữ liệu Lichess (.pgn.zst)
+├── src/chess_ai/
+│   ├── config.py                     # Dataclass cấu hình (Data/Model/Train + use_se)
+│   ├── data/                         # encoding.py (15 kênh, 4096 nước) / dataset.py / download.py
+│   ├── models/                       # policy_value_net.py (ResNet & SE-ResNet chuẩn Lc0)
+│   ├── training/                     # trainer.py (--resume) / alphazero.py (Self-Play RL) / metrics.py
+│   ├── evaluation/                   # mcts.py (Batched MCTS + FPU + Solver + Tree Reuse) / arena.py / predict.py / play.py / plots.py
+│   ├── api/                          # FastAPI: app.py, service.py, schemas.py, game_history.py, training_manager.py
+│   └── utils/                        # seed.py, logging_utils.py
+├── scripts/                          # train.py, train_alphazero.py, serve.py, play.py, predict.py, evaluate.py, lichess_bot.py, plot_history.py
+├── web/                              # React 19 + TypeScript + Tailwind CSS 4 + Vite (5 trang)
+├── tests/                            # pytest (40 tests: core, SE-ResNet, Batched MCTS, AlphaZero, API)
+├── docs/                             # Tài liệu hướng dẫn, mô tả hệ thống, báo cáo & luồng thuyết trình
+├── train_colab.ipynb                 # Notebook huấn luyện Colab GPU (preset grandmaster + AlphaZero 5B + Resume)
+├── checkpoints/                      # best.pt, alphazero_best.pt, history_finetuned.pt (+ .meta.json)
+└── outputs/                          # history.json, games_history.json, loss_curve.png, alphazero_curve.png
 ```
-
----
-
-## 🧭 Bốn giai đoạn của dự án
-
-| Giai đoạn | Nội dung | Vị trí code |
-|-----------|----------|-------------|
-| 1. Dữ liệu | Biểu diễn bàn cờ 15 kênh, mã hoá nước đi 4096 lớp, đọc PGN, chia theo ván | `src/chess_ai/data/` |
-| 2. Mô hình | ResNet với Policy head (4096 logits) & Value head (tanh) | `src/chess_ai/models/` |
-| 3. Huấn luyện | Loss = CrossEntropy(policy) + λ·MSE(value), Adam + Cosine LR + AMP | `src/chess_ai/training/` |
-| 4. Suy luận & Đánh giá | Top-k accuracy, Smart Lookahead 1-ply, **MCTS (PUCT)**, đấu Random/Stockfish | `src/chess_ai/evaluation/` |
-
-Kết quả mới nhất (Colab T4 GPU · 30.000 ván Elo ≥ 1600 · ResNet `128×8` · 4 epochs): **`Val Top-1 = 37,5%`**, **`Val Top-3 = 62,9%`**, **`Val Loss = 3,104`**, **`Value MAE = 0,813`**, lưu tại `checkpoints/best.pt`, `outputs/history.json` và `outputs/loss_curve.png`.
-
----
-
-## 📥 Dữ liệu
-
-```powershell
-# Dump Lichess nhỏ (2013-01, ~18 MB) — đã tải sẵn trong data/raw/ nếu bạn vừa setup
-python scripts/download_data.py --url "https://database.lichess.org/standard/lichess_db_standard_rated_2013-01.pgn.zst" --dest data/raw/lichess_2013-01.pgn.zst
-
-# Huấn luyện với dữ liệu vừa tải
-python scripts/train.py --config configs/lichess.yaml
-```
-
-## 📦 Phụ thuộc
-
-- **Python**: `torch`, `chess` (python-chess), `numpy`, `tqdm`, `PyYAML`, `matplotlib`, `pytest`.
-- **Web API**: `fastapi`, `uvicorn[standard]`.
-- **Frontend**: Node.js 20+ và `npm` (React 19, Vite, Tailwind CSS 4, react-chessboard, chess.js, recharts).
-- **Tuỳ chọn**: `zstandard` để đọc `.pgn.zst`; **Stockfish** (binary riêng) để đo Elo.
-
-Xem [`docs/HUONG_DAN.md`](docs/HUONG_DAN.md) để biết chi tiết cài đặt, ý nghĩa từng
-tham số, cách tải dữ liệu Lichess, chạy web UI và cách mở rộng (MCTS, reinforcement learning).

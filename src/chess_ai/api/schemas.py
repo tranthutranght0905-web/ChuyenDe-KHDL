@@ -50,7 +50,7 @@ class MoveRequest(BaseModel):
     last_move: Optional[str] = None                       # nước vừa đi (UCI) cho kênh 13-14
     lookahead: int = Field(1, ge=0, le=1)                 # 0 = policy-only, 1 = smart lookahead 1-ply
     mcts_simulations: int = Field(0, ge=0, le=2000)       # >0 = Batched MCTS PUCT thuần Policy-Value
-    max_time_sec: Optional[float] = Field(0.04, ge=0.0, le=30.0)  # 0/None = Full MCTS không giới hạn thời gian
+    max_time_sec: Optional[float] = Field(0.12, ge=0.0, le=30.0)  # mặc định 0.12s (nhanh tức thì + đào sâu MCTS)
 
 
 class MoveResponse(BaseModel):
@@ -141,3 +141,22 @@ class GameRecord(GameRecordCreate):
     id: str
     created_at: str
     plies: int
+
+
+class LearnHistoryRequest(BaseModel):
+    """Body của ``POST /api/games/learn`` — fine-tune nhẹ chỉ từ nước đi của bên thắng."""
+
+    epochs: int = Field(2, ge=1, le=5)
+    lr: float = Field(5e-5, ge=1e-6, le=1e-3)
+
+
+class LearnHistoryResponse(BaseModel):
+    """Kết quả sau khi AI học từ các ván thắng trong lịch sử."""
+
+    games_used: int
+    winning_moves: int
+    epochs: int
+    initial_loss: float
+    final_loss: float
+    checkpoint: str
+    elapsed_sec: float

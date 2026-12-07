@@ -39,14 +39,19 @@ LUỒNG SUY LUẬN
 
 from __future__ import annotations
 
+import copy
 import json
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import chess
 import torch
+import torch.nn as nn
 
+from ..config import to_dict
+from ..data.encoding import board_to_tensor, move_to_index
 from ..evaluation.predict import PolicyValueEngine, load_model_from_checkpoint, predict_top_moves
 from ..utils.logging_utils import get_logger
 from ..utils.seed import resolve_device
@@ -138,12 +143,15 @@ class ModelService:
             return {}
 
     def _default_checkpoint(self) -> Optional[Path]:
-        """Chọn checkpoint mặc định: ưu tiên ``alphazero_best.pt``, sau đó ``best.pt``."""
+        """Chọn checkpoint mặc định: lấy bản mới nhất giữa ``alphazero_best.pt`` và ``best.pt``."""
 
-        for name in ("alphazero_best.pt", "best.pt"):
-            candidate = CHECKPOINT_DIR / name
-            if candidate.exists():
-                return candidate
+        preferred = [
+            CHECKPOINT_DIR / name
+            for name in ("alphazero_best.pt", "best.pt")
+            if (CHECKPOINT_DIR / name).exists()
+        ]
+        if preferred:
+            return max(preferred, key=lambda p: p.stat().st_mtime)
         candidates = sorted(CHECKPOINT_DIR.glob("*.pt"))
         return candidates[0] if candidates else None
 
@@ -262,7 +270,7 @@ class ModelService:
         last_move: Optional[str] = None,
         lookahead: int = 1,
         mcts_simulations: int = 0,
-        max_time_sec: Optional[float] = 0.04,
+        max_time_sec: Optional[float] = 0.12,
     ) -> Dict[str, Any]:
         """Chọn một nước đi cho AI (dùng khi chơi trên web).
 
@@ -302,6 +310,167 @@ class ModelService:
             "uci": move.uci(),
             "san": _safe_san(board, move),
             "value": value,
+        }
+
+    def learn_from_winning_games(
+        self,
+        games: List[Dict[str, Any]],
+        epochs: int = 2,
+        lr: float = 5e-5,
+        batch_size: int = 64,
+        output_name: str = "history_finetuned.pt",
+    ) -> Dict[str, Any]:
+        """Fine-tune nhẹ bản sao của model hiện tại CHỈ từ các nước đi của bên thắng.
+
+        Lưu ra file riêng ``checkpoints/history_finetuned.pt`` (không bao giờ ghi đè
+        ``best.pt`` hay ``alphazero_best.pt``) rồi nạp vào bộ nhớ để dùng thử ngay.
+        """
+
+        if self.model is None or self.cfg is None:
+            raise NoModelError("No model loaded. Train one or load a checkpoint first.")
+
+        t0 = time.perf_counter()
+        states: List[torch.Tensor] = []
+        targets: List[int] = []
+        values: List[float] = []
+        games_used = 0
+
+        for rec in games:
+            # CHỈ học các ván NGƯỜI CHƠI THẮNG AI (bỏ qua ván AI thắng, hoà, chưa xong).
+            if rec.get("result") != "win":
+                continue
+            player_color = rec.get("player_color", "white")
+            winner_color = chess.WHITE if player_color == "white" else chess.BLACK
+
+            moves_san = rec.get("moves") or []
+            if not moves_san:
+                continue
+
+            board = chess.Board()
+            last_move: Optional[chess.Move] = None
+            added_from_game = 0
+            for san in moves_san:
+                try:
+                    mv = board.parse_san(san)
+                except ValueError:
+                    break
+                if board.turn == winner_color:
+                    states.append(board_to_tensor(board, last_move=last_move))
+                    targets.append(move_to_index(mv))
+                    values.append(1.0)
+                    added_from_game += 1
+                board.push(mv)
+                last_move = mv
+
+            if added_from_game > 0:
+                games_used += 1
+
+        if not states:
+            raise ValueError("Chưa có ván nào người chơi thắng AI trong lịch sử để học.")
+
+        # Copy model để fine-tune an toàn (không làm hỏng model đang phục vụ nếu lỗi).
+        with self._lock:
+            ft_model = copy.deepcopy(self.model).to(self.device)
+            cfg_copy = copy.deepcopy(self.cfg)
+
+        x_all = torch.stack(states, dim=0)
+        y_all = torch.tensor(targets, dtype=torch.long)
+        v_all = torch.tensor(values, dtype=torch.float32)
+
+        ft_model.train()
+        optimizer = torch.optim.AdamW(ft_model.parameters(), lr=lr, weight_decay=1e-4)
+        ce_loss_fn = nn.CrossEntropyLoss()
+        mse_loss_fn = nn.MSELoss()
+
+        n = x_all.size(0)
+        initial_loss: Optional[float] = None
+        final_loss = 0.0
+
+        for _ in range(max(1, epochs)):
+            perm = torch.randperm(n)
+            epoch_loss_sum = 0.0
+            for start in range(0, n, batch_size):
+                idx = perm[start : start + batch_size]
+                bx = x_all[idx].to(self.device)
+                by = y_all[idx].to(self.device)
+                bv = v_all[idx].to(self.device)
+
+                optimizer.zero_grad(set_to_none=True)
+                logits, v_pred = ft_model(bx)
+                loss = ce_loss_fn(logits, by) + 0.5 * mse_loss_fn(v_pred.view(-1), bv)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(ft_model.parameters(), 1.0)
+                optimizer.step()
+
+                epoch_loss_sum += float(loss.item()) * bx.size(0)
+
+            avg_loss = epoch_loss_sum / n
+            if initial_loss is None:
+                initial_loss = avg_loss
+            final_loss = avg_loss
+
+        ft_model.eval()
+
+        # Lưu ra file checkpoint riêng (không đè best.pt / alphazero_best.pt).
+        CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = CHECKPOINT_DIR / output_name
+        metrics_payload = {
+            "loss": final_loss,
+            "initial_loss": initial_loss if initial_loss is not None else final_loss,
+            "games_used": games_used,
+            "winning_moves": n,
+            "source_checkpoint": self.checkpoint_path.name if self.checkpoint_path else None,
+        }
+        torch.save(
+            {
+                "epoch": epochs,
+                "training_mode": "history_wins_finetune",
+                "model_state_dict": ft_model.state_dict(),
+                "best_val_loss": final_loss,
+                "metrics": metrics_payload,
+                "config": to_dict(cfg_copy),
+            },
+            out_path,
+        )
+        out_path.with_suffix(out_path.suffix + ".meta.json").write_text(
+            json.dumps(
+                {
+                    "checkpoint": out_path.name,
+                    "epoch": epochs,
+                    "best_val_loss": final_loss,
+                    "metrics": metrics_payload,
+                    "config": to_dict(cfg_copy),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        # Nạp ngay model vừa học vào bộ nhớ để dùng thử.
+        with self._lock:
+            self.model = ft_model
+            self.cfg = cfg_copy
+            self.checkpoint_path = out_path
+            self.epoch = epochs
+            self.metrics = metrics_payload
+            self.engine = PolicyValueEngine(ft_model, device=self.device)
+
+        elapsed = time.perf_counter() - t0
+        self.logger.info(
+            "Learned from %d winning games (%d moves) -> saved %s in %.2fs",
+            games_used,
+            n,
+            out_path.name,
+            elapsed,
+        )
+        return {
+            "games_used": games_used,
+            "winning_moves": n,
+            "epochs": epochs,
+            "initial_loss": float(initial_loss if initial_loss is not None else final_loss),
+            "final_loss": float(final_loss),
+            "checkpoint": out_path.name,
+            "elapsed_sec": round(elapsed, 2),
         }
 
 
