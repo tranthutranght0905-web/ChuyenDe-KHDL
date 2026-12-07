@@ -141,7 +141,7 @@ Nước đi ngẫu nhiên ⇒ **không có tín hiệu học thật**; chỉ đ�
 python scripts/download_data.py
 
 # Hoặc chỉ định URL và nơi lưu
-python scripts/download_data.py --url "https://database.lichess.org/standard/lichess_db_standard_rated_2013-01.pgn.zst" --dest data/raw/lichess_2013-01.pgn.zst
+python scripts/download_data.py --url "https://database.lichess.org/standard/lichess_db_standard_rated_2015-01.pgn.zst" --dest data/raw/lichess_2015-01.pgn.zst
 ```
 - File `.pgn.zst` cần gói phụ thuộc bổ sung: `python -m pip install zstandard`.
 - File `.gz` và `.bz2` được hỗ trợ sẵn bằng thư viện chuẩn.
@@ -149,7 +149,7 @@ python scripts/download_data.py --url "https://database.lichess.org/standard/lic
 
 Tải xong, trỏ cấu hình vào file đó:
 ```powershell
-python scripts/train.py --set data.pgn_path=data/raw/lichess_2013-01.pgn.zst data.max_games=5000
+python scripts/train.py --set data.pgn_path=data/raw/lichess_2015-01.pgn.zst data.max_games=5000
 ```
 
 ### 4.4. (Nâng cao) Dataset đã gán nhãn Stockfish
@@ -355,7 +355,7 @@ web/src/
 ### 7.5. Gợi ý quy trình hoàn chỉnh
 
 ```powershell
-python scripts/download_data.py --url "https://database.lichess.org/standard/lichess_db_standard_rated_2013-01.pgn.zst" --dest data/raw/lichess_2013-01.pgn.zst
+python scripts/download_data.py --url "https://database.lichess.org/standard/lichess_db_standard_rated_2015-01.pgn.zst" --dest data/raw/lichess_2015-01.pgn.zst
 python scripts/train.py --config configs/lichess.yaml       # huấn luyện thật (~20-30 phút CPU)
 cd web; npm install; npm run build; cd ..
 python scripts/serve.py                                      # mở UI -> tab Play / Analyze
