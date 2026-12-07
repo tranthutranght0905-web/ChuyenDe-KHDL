@@ -57,6 +57,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         metavar="section.key=value",
         help="Override config values, e.g. --set train.epochs=5 model.channels=64",
     )
+    parser.add_argument(
+        "--resume",
+        default=None,
+        help="Resume training from a checkpoint path, or 'auto' to resume from <checkpoint_dir>/last.pt if present.",
+    )
     return parser
 
 
@@ -97,6 +102,13 @@ def main(argv: list[str] | None = None) -> int:
         device=device,
         logger=logger,
     )
+    if args.resume:
+        resume_target = (
+            trainer.checkpoint_dir / "last.pt"
+            if args.resume.lower() == "auto"
+            else args.resume
+        )
+        trainer.resume_from_checkpoint(resume_target)
     history = trainer.fit()
 
     # --- 6) Vẽ biểu đồ -------------------------------------------------------

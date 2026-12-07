@@ -415,6 +415,7 @@ class Trainer:
                 "epoch": epoch,
                 "model_state_dict": self.model.state_dict(),
                 "optimizer_state_dict": self.optimizer.state_dict(),
+                "scheduler_state_dict": self.scheduler.state_dict() if self.scheduler is not None else None,
                 "best_val_loss": self.best_val_loss,
                 "metrics": metrics.as_dict(),
                 "config": to_dict(self.cfg),
@@ -448,6 +449,56 @@ class Trainer:
         model.load_state_dict(checkpoint["model_state_dict"])
         model.to(device)
         return checkpoint
+
+    def resume_from_checkpoint(self, path: str | Path) -> bool:
+        """Khôi phục đầy đủ trạng thái (model + optimizer + scheduler + epoch + history) để train tiếp.
+
+        Trả về ``True`` nếu nạp thành công, ``False`` nếu file không tồn tại hoặc kiến trúc khác.
+        """
+
+        ckpt_path = Path(path)
+        if not ckpt_path.exists():
+            return False
+
+        checkpoint = torch.load(ckpt_path, map_location=self.device, weights_only=False)
+        try:
+            self.model.load_state_dict(checkpoint["model_state_dict"])
+        except RuntimeError as exc:
+            self.logger.warning("Cannot resume from %s (architecture mismatch): %s", ckpt_path, exc)
+            return False
+
+        if "optimizer_state_dict" in checkpoint and checkpoint["optimizer_state_dict"] is not None:
+            try:
+                self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+            except Exception as exc:
+                self.logger.warning("Could not restore optimizer state: %s", exc)
+
+        self.start_epoch = int(checkpoint.get("epoch", 0))
+        self.best_val_loss = float(checkpoint.get("best_val_loss", float("inf")))
+        saved_history = checkpoint.get("history")
+        if isinstance(saved_history, list):
+            self.history = list(saved_history)
+
+        if self.scheduler is not None:
+            sched_state = checkpoint.get("scheduler_state_dict")
+            if sched_state is not None:
+                try:
+                    self.scheduler.load_state_dict(sched_state)
+                except Exception:
+                    pass
+            elif not isinstance(self.scheduler, optim.lr_scheduler.ReduceLROnPlateau):
+                # Checkpoint cũ chưa lưu scheduler_state_dict -> đẩy scheduler tới đúng epoch hiện tại.
+                for _ in range(self.start_epoch):
+                    self.scheduler.step()
+
+        self.logger.info(
+            "Resumed from %s -> continuing at Epoch %d/%d (best_val_loss=%.4f)",
+            ckpt_path,
+            self.start_epoch + 1,
+            self.cfg.train.epochs,
+            self.best_val_loss,
+        )
+        return True
 
 
 # =============================================================================
