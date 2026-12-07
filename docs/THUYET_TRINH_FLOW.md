@@ -50,17 +50,17 @@ Dự án làm một mạng nơ-ron học cách chơi cờ vua từ **các ván c
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ 2. TIỀN XỬ LÝ — build_positions_from_pgn()                                  │
-│    - đọc từng ván, lọc Elo                                                 │
+│    - đọc từng ván, lọc Elo >= 2000                                          │
 │    - duyệt từng nước đi                                                     │
 │    - tạo danh sách Position: (fen, last_move, move, value, game_id)         │
-│    Kết quả: 201.807 Position                                                │
+│    Kết quả: ~10.470.000 Position (150.000 ván)                              │
 └───────────────────────────────────┬─────────────────────────────────────────┘
                                     │  split_by_game()
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ 3. CHIA DỮ LIỆU THEO VÁN                                                    │
-│    train: 2.850 ván / 191.650 thế cờ  (95%)                                │
-│    val  :   150 ván /  10.157 thế cờ  ( 5%)                                │
+│    train: 142.500 ván / ~9.950.000 thế cờ  (95%)                            │
+│    val  :   7.500 ván /   ~520.000 thế cờ  ( 5%)                            │
 └───────────────────────────────────┬─────────────────────────────────────────┘
                                     │  ChessDataset + collate_fn
                                     ▼
@@ -74,19 +74,19 @@ Dự án làm một mạng nơ-ron học cách chơi cờ vua từ **các ván c
                                     │  build_model()
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ 5. MÔ HÌNH POLICY–VALUE                                                     │
-│    ResNet nhỏ: stem + 6 residual block                                      │
+│ 5. MÔ HÌNH POLICY–VALUE (SE-ResNet chuẩn Lc0)                               │
+│    SE-ResNet: stem + 12 SE-Residual blocks (192 kênh, use_se=True)          │
 │    Policy head -> 4096 logits                                               │
 │    Value head  -> 1 giá trị trong [−1, 1]                                   │
-│    Tổng: 985.479 tham số                                                    │
+│    Tổng: 8.702.119 tham số                                                  │
 └───────────────────────────────────┬─────────────────────────────────────────┘
                                     │  Trainer.fit()
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ 6. HUẤN LUYỆN                                                               │
-│    loss = policy_loss + 0,5 × value_loss                                    │
-│    Adam, lr = 0,001, cosine scheduler, batch = 256, 8 epoch                 │
-│    Lưu best.pt / last.pt / history.json                                     │
+│ 6. HUẤN LUYỆN (Colab Pro L4 GPU)                                            │
+│    loss = policy_loss + 1,0 × value_loss                                    │
+│    Adam, lr = 0,001, cosine scheduler, batch = 512, AMP FP16, 10 epoch      │
+│    Lưu best.pt / last.pt / history.json (+ AlphaZero 5B -> alphazero_best)  │
 └───────────────────────────────────┬─────────────────────────────────────────┘
                                     │  evaluate_model()
                                     ▼
@@ -112,20 +112,20 @@ Dự án làm một mạng nơ-ron học cách chơi cờ vua từ **các ván c
 
 | Thành phần | Giá trị |
 |---|---|
-| File | `data/raw/lichess_2013-01.pgn.zst` |
-| Nguồn | Lichess database — dump chuẩn tháng 01/2013 |
-| URL | `https://database.lichess.org/standard/lichess_db_standard_rated_2013-01.pgn.zst` |
-| Dung lượng nén | khoảng **17,8 MB** |
+| File | `data/raw/lichess_2015-01.pgn.zst` |
+| Nguồn | Lichess database — dump chuẩn tháng 01/2015 (>1,4 triệu ván) |
+| URL | `https://database.lichess.org/standard/lichess_db_standard_rated_2015-01.pgn.zst` |
+| Dung lượng nén | khoảng **~200 MB** |
 | Định dạng | PGN nén bằng Zstandard (`.zst`) |
-| Số ván dùng | **3.000 ván** (sau khi lọc Elo) |
-| Số thế cờ | **201.807** |
+| Số ván dùng | **150.000 ván** (lọc cao thủ **Elo ≥ 2000**) |
+| Số thế cờ | **~10.470.000** |
 
 Lệnh tải dữ liệu:
 
 ```bash
 python scripts/download_data.py \
-  --url "https://database.lichess.org/standard/lichess_db_standard_rated_2013-01.pgn.zst" \
-  --dest data/raw/lichess_2013-01.pgn.zst
+  --url "https://database.lichess.org/standard/lichess_db_standard_rated_2015-01.pgn.zst" \
+  --dest data/raw/lichess_2015-01.pgn.zst
 ```
 
 > File `.zst` cần gói `zstandard`. Code `_open_text()` trong `data/dataset.py` tự nhận biết `.gz`, `.bz2`, `.zst` và mở đúng cách.
@@ -1103,10 +1103,10 @@ Cập nhật thanh tiến độ + biểu đồ loss/top-1
 
 ### Slide 2 — Dữ liệu (1 phút)
 
-- Tải 3.000 ván từ Lichess 2013-01, file nén ~17,8 MB.
-- Dùng `python-chess` đọc PGN.
-- Lọc Elo, lấy kết quả ván.
-- Kết quả: **201.807 thế cờ**.
+- Tải **150.000 ván cao thủ Elo ≥ 2000** từ **Lichess 2015-01** (`lichess_2015-01.pgn.zst`, ~200 MB nén).
+- Dùng `python-chess` đọc PGN dạng streaming.
+- Lọc Elo ≥ 2000, lấy kết quả ván.
+- Kết quả: **~10.470.000 thế cờ**.
 
 ### Slide 3 — Tiền xử lý và biểu diễn (1,5 phút)
 
@@ -1117,15 +1117,16 @@ Cập nhật thanh tiến độ + biểu đồ loss/top-1
 
 ### Slide 4 — Mô hình (1,5 phút)
 
-- ResNet nhỏ: stem + 6 residual block.
+- **SE-ResNet (chuẩn Leela Chess Zero)**: stem + **12 SE-Residual blocks (192 kênh, `use_se=True`)**.
 - Hai đầu ra: Policy 4096 logits, Value 1 giá trị `tanh`.
-- Tổng **985.479 tham số**.
+- Tổng **8.702.119 tham số**.
 - Vẽ sơ đồ kiến trúc.
 
 ### Slide 5 — Huấn luyện (1 phút)
 
-- Loss: `policy_loss + 0.5 × value_loss`.
-- Adam, lr 0,001, cosine, batch 256, 8 epoch.
+- Loss: `policy_loss + 1.0 × value_loss`.
+- Adam, `lr = 0.001`, Cosine LR, `batch = 512`, AMP FP16, **10 epochs** trên Colab Pro L4 GPU → **`Val Top-1 = 47.97%`**, **`Val Top-3 = 75.99%`**, **`Val Loss = 2.467`**.
+- Mở rộng **AlphaZero Self-Play RL (5 vòng, 120 ván, 11.003 thế cờ, Arena Gating)** + **Batched MCTS**.
 - Train trên CPU khoảng 36 phút.
 - Lưu `best.pt` theo val loss.
 

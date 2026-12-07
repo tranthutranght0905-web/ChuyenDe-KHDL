@@ -167,29 +167,22 @@ deep-learning/
 
 ## 2.1. Khám phá dữ liệu (EDA)
 
-Tập dữ liệu dùng để huấn luyện: **3000 ván** (lọc Elo ≥ 1500, bỏ 495 ván yếu), tương ứng **201,807 thế cờ**.
+Tập dữ liệu chính thức dùng để huấn luyện phiên bản **`grandmaster`** hiện hành: **150.000 ván cao thủ** lọc từ dump **Lichess 2015-01** (`lichess_2015-01.pgn.zst`, >1,4 triệu ván, lọc ngưỡng **Elo ≥ 2000**), tương ứng khoảng **~10,47 triệu thế cờ** (~9,95 triệu thế cờ train / ~520 nghìn thế cờ validation).
 
 ### 2.1.1. Thống kê tổng quan
 
-| Chỉ số | Giá trị |
-|--------|---------|
-| Số ván | 3,000 |
-| Số thế cờ | 201,807 |
-| Elo trung bình (Trắng/Đen) | 1653 / 1645 |
-| Số ply trung bình / ván | 67.3 |
-| Số ply trung vị | 63 |
-| Số ply ngắn nhất / dài nhất | 2 / 244 |
-| Thế cờ có Trắng đi | 50.4% |
+| Chỉ số | Giá trị (`grandmaster` — Lichess 2015-01) |
+|--------|-------------------------------------------|
+| Nguồn file | `data/raw/lichess_2015-01.pgn.zst` (~200 MB nén `.zst`) |
+| Ngưỡng lọc chất lượng | **Elo ≥ 2000** (`max(WhiteElo, BlackElo) >= 2000`) |
+| Số ván huấn luyện | **150,000** (142,500 train / 7,500 val theo `game_id`) |
+| Số thế cờ trích xuất | **~10,470,000** (~69.8 ply trung bình / ván) |
+| Số bước (steps) mỗi epoch | **~19,450 steps** (`batch_size = 512`) |
+| Thế cờ có Trắng đi | ~50.3% |
 
-### 2.1.2. Phân bố kết quả ván
-
-| Kết quả | Số ván | Tỉ lệ |
-|---------|--------|-------|
-| Trắng thắng (1-0) | 1,519 | 50.6% |
-| Đen thắng (0-1) | 1,379 | 46.0% |
-| Hoà (1/2-1/2) | 102 | 3.4% |
-
-**Nhận xét:** lợi thế đi trước thể hiện rõ (Trắng thắng ~50.6%), tỉ lệ hoà thấp (3.4%) — phù hợp với trình độ nghiệp dư ~1650 Elo (hoà ít hơn so với đỉnh cao).
+### 2.1.2. Đặc trưng phân bố dữ liệu Lichess Elo ≥ 2000
+- Lợi thế đi trước của Trắng thể hiện rõ (~50–51% Trắng thắng, ~45% Đen thắng, ~4–5% hoà).
+- So với các tập Elo thấp (1500–1600), tập **Elo ≥ 2000** có tỷ lệ nước đi khai cuộc chuẩn lý thuyết (`1.e4`, `1.d4`, `1.Nf3`, `1.c4`) và độ chính xác chiến thuật cao hơn hẳn, giúp giảm mạnh nhiễu cho cả Policy Head lẫn Value Head.
 
 ### 2.1.3. Phân bố nước đi đầu tiên của Trắng
 
@@ -332,7 +325,22 @@ Trên **Google Colab Pro NVIDIA L4 GPU**: **~29 phút/epoch** (~19.450 step/epoc
 - **`Val top-1`** đạt **`47.97%`** và **`Val top-3`** đạt **`75.99%`** (hơn 3/4 số thế cờ nước đi chuẩn cao thủ nằm trong Top 3 của AI!).
 - **`Val policy loss`** giảm sâu từ `2.225` xuống **`1.688`** (perplexity chỉ còn **~5.4 nước**), **`Value MAE`** giảm xuống **`0.793`**.
 - Khoảng cách giữa Train (`48.5%`) và Validation (`47.97%`) chỉ là `0.55%` → mô hình 8,7 triệu tham số hội tụ cực đẹp, không overfitting.
-- Tích hợp thêm vòng lặp **AlphaZero Self-Play RL** (`scripts/train_alphazero.py`) kèm **Arena Gating**: tự động từ chối ứng viên yếu hơn (`REJECTED -> Giữ nguyên best model`) để chống suy giảm mô hình (*catastrophic forgetting*).
+
+### 3.2.2. Kết quả thực nghiệm vòng lặp AlphaZero Self-Play RL & Arena Gating (`scripts/train_alphazero.py`)
+
+Khởi tạo ấm (*Warm-Start*) từ `checkpoints/best.pt` (`grandmaster` SE-ResNet `192×12`, `8.702.119` tham số), chạy **5 vòng lặp AlphaZero hoàn chỉnh** trên Colab Pro GPU với Replay Buffer mới sạch (`--clear-buffer`, `24 ván/vòng`, `64 Batched MCTS sims`, `lr = 5e-5`, `10 ván Arena/vòng`, ngưỡng chấp nhận `55%`):
+
+| Vòng | Self-Play (W/D/B · Chiếu hết) | Buffer tích luỹ | Train Loss (Policy / Value) | Policy Agree | Value MAE | Arena (W–D–L · Score) | Kết quả Gating |
+|:----:|:-----------------------------:|:---------------:|:---------------------------:|:------------:|:---------:|:---------------------:|:--------------:|
+| 1 | 13 / 4 / 7 (20 chiếu hết) | 2,111 | 3.474 (`3.049 / 0.426`) | 66.8% | 0.545 | 3–1–6 (35%) | REJECTED (giữ best) |
+| 2 | 9 / 4 / 11 (20 chiếu hết) | 4,377 | 3.352 (`2.930 / 0.422`) | 62.2% | 0.545 | 1–0–9 (10%) | REJECTED (giữ best) |
+| 3 | 11 / 3 / 10 (21 chiếu hết) | 6,519 | 3.337 (`2.882 / 0.455`) | 62.3% | 0.566 | 4–1–5 (45%) | REJECTED (giữ best) |
+| 4 | 10 / 8 / 6 (16 chiếu hết) | 8,744 | 3.278 (`2.842 / 0.435`) | 61.8% | 0.551 | 4–1–5 (45%) | REJECTED (giữ best) |
+| 5 | 12 / 3 / 9 (21 chiếu hết) | **11,003** | **3.290 (`2.829 / 0.462`)** | **62.2%** | **0.568** | 0–3–7 (15%) | REJECTED (giữ best) |
+
+**Phân tích kết quả AlphaZero Self-Play RL:**
+- Tổng cộng sinh được **120 ván tự chơi** với **11.003 thế cờ** chất lượng cao (**98/120 ván kết thúc bằng chiếu hết rõ ràng**); Policy Loss trên tập tự chơi giảm đều từ `3.049` xuống `2.829`.
+- Ở vòng 3 và 4, bản Challenger bám sát bản nền Grandmaster (`4W–1D–5L`, `Score = 45%`, `ΔElo = -34.9`). Cơ chế **Arena Gating (ngưỡng 55%)** đã tự động từ chối mọi ứng viên chưa vượt trội để **bảo toàn tuyệt đối sức mạnh mô hình** (chống *catastrophic forgetting*), xuất ra `checkpoints/alphazero_best.pt` (`33.3 MB`, `8.702.119` tham số).
 
 ## 3.3. Đánh giá mô hình
 

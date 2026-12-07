@@ -21,8 +21,8 @@ Mạng nơ-ron **SE-ResNet Policy–Value** (`ChessPolicyValueNet`) nhận thế
 | `max_power` | 100.000 ván (Elo ≥ 1500, 6 ep) | ResNet `128 × 10` | `3.504.775` | 43,46% | 71,03% | 2,693 |
 | **`grandmaster`** *(hiện tại)* | **150.000 ván (Elo ≥ 2000, 10 ep)** | **SE-ResNet `192 × 12` (Lc0)** | **`8.702.119`** | **47,97%** | **75,99%** | **2,467** |
 
-- Trọng số tốt nhất lưu tại `checkpoints/best.pt` (kèm `best.pt.meta.json`), lịch sử & biểu đồ tại `outputs/history.json`, `outputs/loss_curve.png`.
-- Hỗ trợ **AlphaZero Self-Play RL** (`scripts/train_alphazero.py`) với **Dirichlet Noise + Replay Buffer + Soft-Target Loss + Arena Gating (ΔElo)** và tự động huấn luyện tiếp **`--resume auto`** từ `last.pt`.
+- Trọng số tốt nhất lưu tại `checkpoints/best.pt` (99,8 MB) và `checkpoints/alphazero_best.pt` (33,3 MB, đều là kiến trúc **SE-ResNet `192 × 12` · `8.702.119` tham số**); lịch sử & biểu đồ tại `outputs/history.json`, `outputs/loss_curve.png`, `outputs/alphazero_history.json`, `outputs/alphazero_curve.png`.
+- **AlphaZero Self-Play RL (5 vòng lặp trên Colab Pro):** 120 ván tự chơi (**98/120 ván chiếu hết**), tích luỹ **11.003 thế cờ** trong Replay Buffer, Soft-Target Policy Loss giảm từ `3,049 → 2,829`, Arena Gating bảo toàn trọn vẹn trọng số Grandmaster (`4W–1D–5L` tốt nhất ở vòng 3–4, `CumElo = +0.0`).
 
 ---
 
