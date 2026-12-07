@@ -88,6 +88,13 @@ class ModelConfig:
     # Xác suất dropout trong các residual block (0 = không dropout).
     dropout: float = 0.0
 
+    # Bật khối Squeeze-and-Excitation (SE-ResNet chuẩn Leela Chess Zero / Lc0).
+    # Mặc định False để tương thích ngược 100% với mọi checkpoint cũ.
+    use_se: bool = False
+
+    # Hệ số nén kênh trong khối SE (channels // se_reduction).
+    se_reduction: int = 8
+
 
 # =============================================================================
 # 3. CẤU HÌNH HUẤN LUYỆN (section "train")

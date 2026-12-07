@@ -209,6 +209,7 @@ class ModelService:
                 "channels": self.model.channels,
                 "num_res_blocks": self.model.num_res_blocks,
                 "policy_size": self.model.policy_size,
+                "use_se": getattr(self.model, "use_se", False),
             },
             "epoch": self.epoch,
             "metrics": self.metrics,
@@ -261,12 +262,14 @@ class ModelService:
         last_move: Optional[str] = None,
         lookahead: int = 1,
         mcts_simulations: int = 0,
+        max_time_sec: Optional[float] = 0.04,
     ) -> Dict[str, Any]:
         """Chọn một nước đi cho AI (dùng khi chơi trên web).
 
         ``temperature = 0`` -> greedy; > 0 -> lấy mẫu ngẫu nhiên có kiểm soát.
         ``last_move`` -> nước đi liền trước (UCI) để tô kênh 13/14.
         ``mcts_simulations > 0`` -> MCTS (PUCT) thuần Policy–Value.
+        ``max_time_sec`` -> giới hạn thời gian suy nghĩ (0 hoặc None = Full MCTS).
         ``lookahead`` -> 0 = Policy-only; 1 = Smart Lookahead 1-ply (khi tắt MCTS).
         """
 
@@ -281,13 +284,18 @@ class ModelService:
             except ValueError:
                 parsed_last_move = None
 
+        effective_time = (
+            max_time_sec
+            if (mcts_simulations > 0 and max_time_sec is not None and max_time_sec > 0)
+            else None
+        )
         move, value = self.engine.select_move_with_value(
             board,
             last_move=parsed_last_move,
             temperature=temperature,
             lookahead=lookahead,
             mcts_simulations=mcts_simulations,
-            max_time_sec=0.10 if mcts_simulations > 0 else None,
+            max_time_sec=effective_time,
         )
 
         return {

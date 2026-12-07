@@ -177,3 +177,19 @@ def test_mcts_proven_solver_avoids_mate_in_one_blunder():
         if opponent_has_mate:
             break
     assert not opponent_has_mate
+
+
+def test_se_resnet_forward_and_config():
+    """SE-ResNet (use_se=True) phải forward đúng shape và có nhiều tham số hơn ResNet thường."""
+    cfg_plain = ModelConfig(in_channels=15, channels=32, num_res_blocks=2, use_se=False)
+    cfg_se = ModelConfig(in_channels=15, channels=32, num_res_blocks=2, use_se=True, se_reduction=8)
+    m_plain = build_model(cfg_plain)
+    m_se = build_model(cfg_se)
+    assert m_se.use_se is True
+    assert m_se.count_parameters() > m_plain.count_parameters()
+
+    x = torch.randn(3, 15, 8, 8)
+    logits, value = m_se(x)
+    assert logits.shape == (3, 4096)
+    assert value.shape == (3, 1)
+    assert float(value.min().item()) >= -1.0 and float(value.max().item()) <= 1.0

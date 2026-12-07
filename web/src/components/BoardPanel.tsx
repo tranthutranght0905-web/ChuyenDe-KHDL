@@ -69,7 +69,7 @@ export function BoardPanel({
           // còn BoardArrow của ta dùng {from, to, color} -> đổi tên tại đây.
           arrows: arrows.map((a) => ({ startSquare: a.from, endSquare: a.to, color: a.color })),
 
-          animationDurationInMs: 180,
+          animationDurationInMs: 60,
 
           // Bo góc + đổ bóng cho bàn cờ.
           boardStyle: {

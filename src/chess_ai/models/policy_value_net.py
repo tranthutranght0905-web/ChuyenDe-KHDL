@@ -63,16 +63,49 @@ import torch.nn.functional as F
 from ..config import ModelConfig
 
 
+class SqueezeExcitation(nn.Module):
+    """Khối Squeeze-and-Excitation (SE) chuẩn Leela Chess Zero (Lc0).
+
+    Giúp mạng Residual tập trung chú ý toàn cục (global board context) trên cả
+    bàn cờ 8×8 thay vì chỉ nhìn cục bộ qua kernel 3×3:
+        1. Squeeze : Global Average Pooling (B, C, 8, 8) -> (B, C).
+        2. Excite  : FC(C -> C//r) -> ReLU -> FC(C//r -> 2*C) -> (scale, shift).
+        3. Scale   : out = x * sigmoid(scale) + shift.
+    """
+
+    def __init__(self, channels: int, reduction: int = 8):
+        super().__init__()
+        hidden = max(8, channels // max(1, reduction))
+        self.fc1 = nn.Linear(channels, hidden)
+        self.fc2 = nn.Linear(hidden, channels * 2)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # Global Average Pooling trên 2 chiều không gian 8×8 -> (B, C).
+        pooled = x.mean(dim=(2, 3))
+        h = F.relu(self.fc1(pooled))
+        scale_shift = self.fc2(h)
+        scale, shift = scale_shift.chunk(2, dim=1)
+        scale = torch.sigmoid(scale).unsqueeze(-1).unsqueeze(-1)
+        shift = shift.unsqueeze(-1).unsqueeze(-1)
+        return x * scale + shift
+
+
 class ResidualBlock(nn.Module):
-    """Một khối residual cơ bản: Conv-BN-ReLU -> Conv-BN -> cộng -> ReLU.
+    """Một khối residual cơ bản: Conv-BN-ReLU -> Conv-BN -> (SE) -> cộng -> ReLU.
 
     Công thức:
-        out = ReLU( BN(Conv( ReLU(BN(Conv(x))) )) + x )
+        out = ReLU( SE(BN(Conv( ReLU(BN(Conv(x))) ))) + x )
 
     Hai conv 3×3 giữ nguyên kích thước không gian 8×8 nhờ padding=1.
     """
 
-    def __init__(self, channels: int, dropout: float = 0.0):
+    def __init__(
+        self,
+        channels: int,
+        dropout: float = 0.0,
+        use_se: bool = False,
+        se_reduction: int = 8,
+    ):
         super().__init__()
 
         # Conv thứ nhất: channels -> channels, kernel 3×3, padding 1.
@@ -87,6 +120,9 @@ class ResidualBlock(nn.Module):
         # Dropout2d tắt ngẫu nhiên cả kênh feature (nếu dropout > 0).
         self.dropout = nn.Dropout2d(dropout) if dropout > 0 else nn.Identity()
 
+        # Chỉ đăng ký SE block khi use_se=True để giữ nguyên state_dict của checkpoint cũ.
+        self.se = SqueezeExcitation(channels, se_reduction) if use_se else None
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Lưu đầu vào để cộng residual (skip connection).
         residual = x
@@ -95,6 +131,8 @@ class ResidualBlock(nn.Module):
         out = F.relu(self.bn1(self.conv1(x)))
         out = self.bn2(self.conv2(out))
         out = self.dropout(out)
+        if self.se is not None:
+            out = self.se(out)
 
         # Cộng đầu vào gốc rồi ReLU lần cuối.
         out = out + residual
@@ -119,6 +157,8 @@ class ChessPolicyValueNet(nn.Module):
         num_res_blocks: int = 10,
         policy_size: int = 4096,
         dropout: float = 0.0,
+        use_se: bool = False,
+        se_reduction: int = 8,
     ):
         super().__init__()
 
@@ -127,6 +167,8 @@ class ChessPolicyValueNet(nn.Module):
         self.policy_size = policy_size
         self.num_res_blocks = num_res_blocks
         self.channels = channels
+        self.use_se = use_se
+        self.se_reduction = se_reduction
 
         # ------------------------------------------------------------------
         # THÂN MẠNG DÙNG CHUNG (shared body)
@@ -138,9 +180,12 @@ class ChessPolicyValueNet(nn.Module):
             nn.ReLU(inplace=True),
         )
 
-        # Tháp residual: N khối liên tiếp.
+        # Tháp residual: N khối liên tiếp (có thể bật SE-ResNet chuẩn Lc0).
         self.res_blocks = nn.Sequential(
-            *[ResidualBlock(channels, dropout) for _ in range(num_res_blocks)]
+            *[
+                ResidualBlock(channels, dropout, use_se=use_se, se_reduction=se_reduction)
+                for _ in range(num_res_blocks)
+            ]
         )
 
         # ------------------------------------------------------------------
@@ -219,4 +264,6 @@ def build_model(cfg: ModelConfig) -> ChessPolicyValueNet:
         num_res_blocks=cfg.num_res_blocks,
         policy_size=cfg.policy_size,
         dropout=cfg.dropout,
+        use_se=cfg.use_se,
+        se_reduction=cfg.se_reduction,
     )

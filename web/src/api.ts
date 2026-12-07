@@ -182,7 +182,12 @@ export const api = {
   move: (
     fen: string,
     temperature = 0,
-    options?: { lastMove?: string | null; lookahead?: number; mctsSimulations?: number },
+    options?: {
+      lastMove?: string | null
+      lookahead?: number
+      mctsSimulations?: number
+      maxTimeSec?: number | null
+    },
   ) =>
     request<MoveResponse>('/api/move', {
       method: 'POST',
@@ -192,6 +197,7 @@ export const api = {
         last_move: options?.lastMove ?? null,
         lookahead: options?.lookahead ?? 1,
         mcts_simulations: options?.mctsSimulations ?? 0,
+        max_time_sec: options?.maxTimeSec ?? 0.04,
       }),
     }),
 

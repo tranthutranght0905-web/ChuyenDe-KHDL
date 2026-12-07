@@ -56,6 +56,12 @@ export function ModelPage({
 
   // Thông tin kiến trúc backend trả về (in_channels, channels, ...).
   const arch = model?.architecture ?? {}
+  // Hỗ trợ cả checkpoint Supervised Learning (metrics.loss/top1/top3) lẫn AlphaZero (metrics.train.*).
+  const m = model?.metrics as Record<string, any> | undefined
+  const mTrain = (m && typeof m.train === 'object' ? m.train : null) as Record<string, any> | null
+  const valTop1 = typeof m?.top1 === 'number' ? m.top1 : typeof mTrain?.policy_top1_agreement === 'number' ? mTrain.policy_top1_agreement : null
+  const valTop3 = typeof m?.top3 === 'number' ? m.top3 : null
+  const valLoss = typeof m?.loss === 'number' ? m.loss : typeof mTrain?.loss === 'number' ? mTrain.loss : null
 
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
@@ -78,9 +84,9 @@ export function ModelPage({
               <Stat label="Parameters" value={formatNumber(model.parameters)} accent />
               <Stat label="Device" value={model.device.toUpperCase()} />
               <Stat label="Trained epoch" value={model.epoch ?? '—'} />
-              <Stat label="Val top-1" value={model.metrics ? formatPercent(model.metrics.top1) : '—'} />
-              <Stat label="Val top-3" value={model.metrics ? formatPercent(model.metrics.top3) : '—'} />
-              <Stat label="Val loss" value={model.metrics ? model.metrics.loss.toFixed(3) : '—'} />
+              <Stat label="Val top-1" value={valTop1 !== null ? formatPercent(valTop1) : '—'} />
+              <Stat label="Val top-3" value={valTop3 !== null ? formatPercent(valTop3) : '—'} />
+              <Stat label="Val loss" value={valLoss !== null ? valLoss.toFixed(3) : '—'} />
             </div>
 
             {/* Bảng kiến trúc: key -> value (ví dụ channels -> 64). */}
@@ -138,10 +144,18 @@ export function ModelPage({
                       {isLoaded && <Badge tone="brand">loaded</Badge>}
                     </div>
                     {/* Metadata nhẹ đọc từ *.meta.json: epoch, val loss, kích thước, top-1. */}
-                    <div className="mt-0.5 text-[11px] text-slate-500">
-                      epoch {c.epoch ?? '—'} · val loss {c.best_val_loss?.toFixed(3) ?? '—'} · {formatBytes(c.size_bytes)}
-                      {c.metrics ? ` · top-1 ${formatPercent(c.metrics.top1)}` : ''}
-                    </div>
+                    {(() => {
+                      const cm = c.metrics as Record<string, any> | undefined
+                      const cmTrain = (cm && typeof cm.train === 'object' ? cm.train : null) as Record<string, any> | null
+                      const cLoss = typeof c.best_val_loss === 'number' ? c.best_val_loss : typeof cmTrain?.loss === 'number' ? cmTrain.loss : null
+                      const cTop1 = typeof cm?.top1 === 'number' ? cm.top1 : typeof cmTrain?.policy_top1_agreement === 'number' ? cmTrain.policy_top1_agreement : null
+                      return (
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          epoch {c.epoch ?? '—'} · loss {cLoss !== null ? cLoss.toFixed(3) : '—'} · {formatBytes(c.size_bytes)}
+                          {cTop1 !== null ? ` · top-1 ${formatPercent(cTop1)}` : ''}
+                        </div>
+                      )
+                    })()}
                   </div>
                   <Button
                     size="sm"

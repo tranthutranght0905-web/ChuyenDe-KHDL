@@ -50,6 +50,7 @@ class MoveRequest(BaseModel):
     last_move: Optional[str] = None                       # nước vừa đi (UCI) cho kênh 13-14
     lookahead: int = Field(1, ge=0, le=1)                 # 0 = policy-only, 1 = smart lookahead 1-ply
     mcts_simulations: int = Field(0, ge=0, le=2000)       # >0 = Batched MCTS PUCT thuần Policy-Value
+    max_time_sec: Optional[float] = Field(0.04, ge=0.0, le=30.0)  # 0/None = Full MCTS không giới hạn thời gian
 
 
 class MoveResponse(BaseModel):
@@ -67,7 +68,7 @@ class CheckpointInfo(BaseModel):
     path: str
     epoch: Optional[int] = None
     best_val_loss: Optional[float] = None
-    metrics: Optional[Dict[str, float]] = None
+    metrics: Optional[Dict[str, Any]] = None
     size_bytes: int
     mtime: float
 
@@ -81,7 +82,7 @@ class ModelInfo(BaseModel):
     device: str
     architecture: Optional[Dict[str, Any]] = None
     epoch: Optional[int] = None
-    metrics: Optional[Dict[str, float]] = None
+    metrics: Optional[Dict[str, Any]] = None
 
 
 class TrainRequest(BaseModel):

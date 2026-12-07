@@ -154,6 +154,7 @@ def create_app(games_history_path: Optional[Path] = None) -> FastAPI:
                 last_move=payload.last_move,
                 lookahead=payload.lookahead,
                 mcts_simulations=payload.mcts_simulations,
+                max_time_sec=payload.max_time_sec,
             )
         except NoModelError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

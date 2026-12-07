@@ -55,6 +55,7 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
   const [temperature, setTemperature] = useState(0) // 0 = mạnh nhất tuyệt đối (greedy)
   const [searchMode, setSearchMode] = useState<SearchMode>('mcts') // chế độ suy luận (mặc định Batched MCTS)
   const [mctsSims, setMctsSims] = useState(800) // mặc định mức cao nhất (800 simulations)
+  const [tournamentMode, setTournamentMode] = useState(false) // false = Fast 0.04s, true = Full MCTS không giới hạn thời gian
   const [thinking, setThinking] = useState(false) // AI đang tính
   const [statusText, setStatusText] = useState(gameStatus(gameRef.current))
   const [evalState, setEvalState] = useState<{ value: number; turn: Color }>({ value: 0, turn: 'white' })
@@ -161,6 +162,7 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
         lastMove: lastMoveUci,
         lookahead: searchMode === 'lookahead' ? 1 : 0,
         mctsSimulations: searchMode === 'mcts' ? mctsSims : 0,
+        maxTimeSec: tournamentMode ? 0 : 0.04,
       })
       .then((res) => {
         if (gameRef.current.fen() !== requestedFen) return
@@ -175,7 +177,7 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
         setThinking(false)
       })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fen, playerColor, temperature, searchMode, mctsSims, resigned])
+  }, [fen, playerColor, temperature, searchMode, mctsSims, tournamentMode, resigned])
 
   // Xử lý khi người chơi kéo quân.
   // Trả true -> react-chessboard giữ nước đi; false -> quân trở về chỗ cũ.
@@ -385,6 +387,30 @@ export function PlayPage({ model }: { model: ModelInfo | null }) {
                   <span>16 (fast)</span>
                   <span>256 (strong)</span>
                   <span>800 (max)</span>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setTournamentMode(false)}
+                    className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+                      !tournamentMode
+                        ? 'border-brand-500/60 bg-brand-500/15 text-brand-300'
+                        : 'border-white/10 bg-white/[0.02] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    ⚡ Fast (0.04s)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTournamentMode(true)}
+                    className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+                      tournamentMode
+                        ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                        : 'border-white/10 bg-white/[0.02] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    🏆 Tournament (Full)
+                  </button>
                 </div>
               </div>
             )}
