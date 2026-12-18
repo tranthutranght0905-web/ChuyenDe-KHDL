@@ -6,7 +6,7 @@
 > - **Mốc Baseline (CPU):** `3.000` ván Lichess 2013-01 (`Elo ≥ 1500`), ResNet `64×6` (`985.479` tham số), 8 epochs → `Val Top-1 = 26,23%`, `Val Top-3 = 47,18%`, `Val Loss = 3,418`.
 > - **Mốc Trung gian (`fast_strong` / `max_power`):** `30.000` ván (`128×8` → `37,52%` Top-1) và `100.000` ván (`128×10` → `43,46%` Top-1).
 > - **Mốc Chính thức hiện hành — `grandmaster` (Colab Pro L4 GPU — `checkpoints/best.pt`):** **`150.000` ván Lichess 2015-01 (`Elo ≥ 2000`, ~10,4 triệu thế cờ)**, **SE-ResNet `192×12` (`8.702.119` tham số, `use_se=True`)**, AMP FP16, `value_loss_weight = 1.0`, 10 epochs → **`Val Top-1 = 47,97%`**, **`Val Top-3 = 75,99%`**, **`Val Loss = 2,467`**, **`Value MAE = 0,793`**.
-> - **Suy luận & Web hiện tại:** **Batched MCTS (PUCT + Virtual Loss + FPU + Mate Solver + Tree Reuse + Smart Opening Variety)** thuần Policy–Value (không dùng Minimax/Alpha–Beta/bảng điểm quân), **AlphaZero Self-Play RL + Arena Gating**, **Learn from Wins**, **Lichess Bot (`scripts/lichess_bot.py`)**, giao diện **5 màn hình** chạy tại `http://127.0.0.1:8001` (hỗ trợ chia sẻ LAN Wi-Fi), đạt **40/40 pytest passed**.
+> - **Suy luận & Web hiện tại:** **Batched MCTS nâng cao** (**ONNX Runtime CPU 1,57×**, Fast-mode `4×10` đạt **8 ply trong ~136 ms**, **Background Pondering**, **Syzygy Endgame Tablebase ≤ 7 quân**, FPU, Mate Solver, Tree Reuse, Smart Opening Variety) thuần Policy–Value, **AlphaZero Self-Play RL + Arena Gating**, **Learn from Wins (`lr=1e-5`)**, **Lichess Bot (`scripts/lichess_bot.py`)**, giao diện **5 màn hình** chạy tại `http://127.0.0.1:8001` (hỗ trợ chia sẻ LAN Wi-Fi), đạt **43/43 pytest passed**.
 
 ---
 
@@ -34,7 +34,7 @@ Dự án làm một mạng nơ-ron học cách chơi cờ vua từ **các ván c
 | **Kiến trúc & tham số** | `64×6` · `985.479` | **SE-ResNet `192×12` · `8.702.119`** |
 | **Val Top-1 / Val Top-3** | `26,23%` / `47,18%` | **`47,97%` / `75,99%`** |
 | **Val Loss / Value MAE** | `3,418` / `0,810` | **`2,467` / `0,793`** |
-| **Suy luận & Kiểm thử** | Policy-only · 21 test | **Batched MCTS + AlphaZero · 40/40 test** |
+| **Suy luận & Kiểm thử** | Policy-only · 21 test | **Batched MCTS + ONNX + Pondering + Syzygy · 43/43 test** |
 
 ---
 
@@ -93,14 +93,14 @@ Dự án làm một mạng nơ-ron học cách chơi cờ vua từ **các ván c
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ 7. ĐÁNH GIÁ                                                                 │
 │    top-1, top-3, Value MAE, loss                                            │
-│    Kết quả: 26,23% / 47,18% / 0,810 / 3,418                                 │
+│    Kết quả (grandmaster): 47,97% / 75,99% / 0,793 / 2,467                   │
 └───────────────────────────────────┬─────────────────────────────────────────┘
-                                    │  PolicyValueEngine
+                                    │  PolicyValueEngine (ONNX CPU / GPU)
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ 8. SUY LUẬN & GIAO DIỆN                                                     │
-│    FEN -> tensor -> model -> mask nước hợp lệ -> softmax -> chọn nước      │
-│    FastAPI (backend) + React (frontend)                                     │
+│    Syzygy (<= 7 quân) / Batched MCTS (Fast 4x10 + Pondering + ONNX 1.57x)   │
+│    FastAPI (:8001) + React 5 trang + Lichess Bot (43/43 pytest passed)      │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 

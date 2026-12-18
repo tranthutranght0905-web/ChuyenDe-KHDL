@@ -54,7 +54,7 @@ file thực thi (ví dụ `C:\engines\stockfish\stockfish.exe`). Không cần c�
 ## 2. Chạy nhanh trong 5 phút
 
 ```powershell
-# (1) Kiểm thử toàn bộ pipeline (29 test)
+# (1) Kiểm thử toàn bộ pipeline (43 test: core, SE-ResNet, ONNX, Pondering, Syzygy, AlphaZero, API)
 python -m pytest -q
 
 # (2) Huấn luyện nhanh trên 4 ván cờ mẫu (mô hình nhỏ, ~vài giây trên CPU)
@@ -110,11 +110,13 @@ Chi tiết từng tầng:
 | `src/chess_ai/data/encoding.py` | Biểu diễn bàn cờ 15 kênh, mã hoá/giải mã nước đi, mask nước hợp lệ |
 | `src/chess_ai/data/dataset.py` | Đọc PGN → `Position`, `ChessDataset`, chia tập, `DataLoader` |
 | `src/chess_ai/data/download.py` | Tải PGN từ URL, sinh PGN mẫu ngẫu nhiên |
-| `src/chess_ai/models/policy_value_net.py` | Mạng ResNet 2 đầu ra |
+| `src/chess_ai/models/policy_value_net.py` | Mạng SE-ResNet 2 đầu ra (`use_se=True` chuẩn Lc0) |
 | `src/chess_ai/training/metrics.py` | `AverageMeter`, top-k accuracy, value MAE |
-| `src/chess_ai/training/trainer.py` | Vòng lặp huấn luyện, checkpoint, scheduler, early stopping |
-| `src/chess_ai/evaluation/predict.py` | `predict_top_moves`, `PolicyValueEngine` (Policy-only, Smart Lookahead 1-ply, gọi MCTS) |
-| `src/chess_ai/evaluation/mcts.py` | `PolicyValueMCTS`: tìm kiếm cây Monte Carlo (PUCT) thuần Policy–Value kiểu AlphaZero |
+| `src/chess_ai/training/trainer.py` | Vòng lặp huấn luyện, checkpoint, scheduler, AMP FP16, `--resume auto` |
+| `src/chess_ai/training/alphazero.py` | Vòng lặp AlphaZero Self-Play RL & Replay Buffer |
+| `src/chess_ai/evaluation/predict.py` | `predict_top_moves`, `PolicyValueEngine` (tích hợp **ONNX Runtime CPU 1,57×**) |
+| `src/chess_ai/evaluation/mcts.py` | `PolicyValueMCTS`: Batched MCTS (PUCT, Virtual Loss, FPU, Fast `4×10`, Mate Solver, **Background Pondering**) |
+| `src/chess_ai/evaluation/tablebase.py` | Tra cứu **Syzygy Endgame Tablebase** (offline ≤ 5 quân & online Lichess ≤ 7 quân) |
 | `src/chess_ai/evaluation/play.py` | Đấu với random / Stockfish (hỗ trợ `--lookahead` & `--mcts`), tổng hợp kết quả |
 | `src/chess_ai/evaluation/plots.py` | Vẽ biểu đồ lịch sử huấn luyện |
 | `src/chess_ai/api/` | Backend FastAPI: `app.py` (routes), `service.py` (nạp model/suy luận), `game_history.py` (lịch sử ván đấu), `training_manager.py` (job nền) |

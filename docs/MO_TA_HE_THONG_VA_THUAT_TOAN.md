@@ -20,17 +20,17 @@ flowchart LR
 
     subgraph BE["Backend — FastAPI + Uvicorn (:8001)"]
         API["REST API (/api/*)<br/>+ Static Web (web/dist)"]
-        MS["ModelService<br/>(+ Learn from Wins)"]
-        MCTS["Batched PolicyValueMCTS<br/>(PUCT + Virtual Loss + FPU<br/>+ Mate Solver + Tree Reuse)"]
+        MS["ModelService<br/>(+ Learn from Wins + Syzygy)"]
+        MCTS["Batched PolicyValueMCTS<br/>(PUCT + Virtual Loss + FPU + Mate Solver<br/>+ Fast 4×10 + Background Pondering)"]
         TM["TrainingManager & AlphaZero RL"]
         GHS["GameHistoryStore"]
         BOT["Lichess Bot API<br/>(scripts/lichess_bot.py)"]
-        CH["python-chess<br/>(Luật cờ & Masking)"]
+        CH["python-chess + Syzygy (<= 7 quân)"]
     end
 
     subgraph CORE["AI Model & Storage"]
-        NET["ChessPolicyValueNet (SE-ResNet)<br/>(192 kênh × 12 SE-ResBlocks<br/>8.702.119 tham số)"]
-        CKPT["checkpoints/best.pt (Val Top-1 47.97%)<br/>alphazero_best.pt / history_finetuned.pt"]
+        NET["ChessPolicyValueNet (SE-ResNet)<br/>(192 kênh × 12 SE-ResBlocks · 8.702.119 params<br/>+ ONNX Runtime CPU 1.57×)"]
+        CKPT["checkpoints/alphazero_best.pt (mặc định)<br/>best.pt (Val Top-1 47.97% · Top-3 75.99%)"]
         DATA["data/raw/lichess_2015-01.pgn.zst<br/>(150.000 ván Elo >= 2000)"]
         OUT["outputs/history.json · loss_curve.png<br/>alphazero_history.json · games_history.json"]
     end
@@ -69,24 +69,23 @@ sequenceDiagram
     participant NET as ChessPolicyValueNet
     participant GHS as GameHistoryStore (/api/games)
 
-    U->>UI: Kéo thả quân cờ (vd: e2 → e4)
+    U->>UI: Kéo thả hoặc click chọn quân (hiện nước đi hợp lệ)
     UI->>UI: Kiểm tra nước hợp lệ & cập nhật FEN
-    UI->>API: POST /api/move {fen, last_move, temperature, lookahead, mcts_simulations}
-    API->>MS: best_move(...)
+    UI->>API: POST /api/move {fen, last_move, temperature: 0, mcts_simulations: 800, max_time_sec: 0.12}
+    API->>MS: best_move(...) -> stop_pondering()
     MS->>MS: Dựng chess.Board(fen), kiểm tra trạng thái hợp lệ
-    MS->>ENG: select_move_with_value(board, last_move, ...)
-    alt mcts_simulations > 0 (Mặc định: 64)
-        ENG->>NET: Chạy cây MCTS PUCT (Selection → Expand/Eval → Backprop)
-    else lookahead >= 1
-        ENG->>NET: Smart Lookahead 1-ply (Mate-in-1, tránh tự sát, batch Value)
-    else Policy-only
-        ENG->>NET: 1 lượt forward (Masked Softmax trên Policy logits)
+    alt Bàn cờ còn <= 7 quân (không nhập thành)
+        MS->>MS: Tra Syzygy Endgame Tablebase (Offline / Lichess API)
+    else Trung/Khai cuộc -> Batched MCTS (ONNX CPU / PyTorch GPU)
+        MS->>ENG: select_move_with_value(board, last_move, max_time_sec=0.12)
+        ENG->>NET: Batched MCTS (Fast 4×10, Tree Reuse, Mate Solver, ONNX 1.57×)
+        NET-->>ENG: (policy_probs, value)
+        ENG-->>MS: (best_move, estimated_value)
+        MS->>ENG: start_pondering(next_board, max_time_sec=6.0)
     end
-    NET-->>ENG: (policy_probs, value)
-    ENG-->>MS: (best_move, estimated_value)
-    MS-->>API: {move_uci, move_san, value, fen_after, game_over, result}
-    API-->>UI: JSON Response
-    UI->>U: Di chuyển quân AI & cập nhật thanh Value
+    MS-->>API: {uci, san, value}
+    API-->>UI: JSON Response (<= 120 ms)
+    UI->>U: Di chuyển quân AI (animation 60 ms) & cập nhật thanh Value
     opt Khi ván đấu kết thúc hoặc đầu hàng
         UI->>GHS: POST /api/games (lưu tự động vào outputs/games_history.json)
     end
@@ -96,27 +95,26 @@ sequenceDiagram
 
 | Màn hình | Tệp nguồn | Chức năng chính |
 |---|---|---|
-| **Play** | `PlayPage.tsx` | Đấu trực tiếp với AI; chọn phe (Trắng/Đen), chỉnh `Creativity (temperature)`, chọn **Search mode** (`Policy` · `1-ply` · `MCTS`, mặc định `MCTS`), chỉnh thanh trượt `MCTS simulations` (`16–160`, mặc định `64`), tự động lưu ván vào lịch sử khi hết trận hoặc đầu hàng (`Saved to history`) kèm nút `Save` thủ công. |
-| **History** | `HistoryPage.tsx` | Thống kê tổng số ván & tỷ lệ Thắng/Hòa/Thua, lọc kết quả, bàn cờ **Replay tương tác** (nút tua, phím mũi tên, tự động phát Auto-play, nhấn vào nước đi), sao chép PGN (`Copy PGN`) và nút **Analyze position** chuyển thẳng FEN thế cờ bất kỳ sang trang `Analyze`. |
-| **Analyze** | `AnalyzePage.tsx` | Nhận chuỗi FEN nhập tay hoặc từ `History`, gọi `POST /api/analyze` để hiển thị danh sách Top-K nước đi kèm xác suất Policy, vẽ mũi tên gợi ý và thanh đánh giá Value. |
-| **Train** | `TrainPage.tsx` | Khởi chạy huấn luyện nền trên server (`POST /api/train`), theo dõi tiến độ từng epoch (`GET /api/train/status`), dừng an toàn (`POST /api/train/stop`) và vẽ biểu đồ Loss/Accuracy (`GET /api/history`). |
-| **Model** | `ModelPage.tsx` | Hiển thị kiến trúc mô hình đang nạp (**SE-ResNet `192 × 12`**, `8.702.119` tham số, `use_se=True`, Epoch 10, `Val Top-1 = 47.97%`, `Val Top-3 = 75.99%`), liệt kê danh sách checkpoint và chuyển đổi/nạp nóng tức thì. |
+| **Play** | `PlayPage.tsx` | Đấu trực tiếp với AI ở chế độ **Batched MCTS cố định mạnh nhất** (`MCTS=800`, `max_time_sec=0.12s`, `temperature=0` + Smart Opening Variety); hỗ trợ **click chọn quân hiện nước đi hợp lệ** (chấm xanh ô trống / vòng đỏ ăn quân) hoặc kéo thả; tự động lưu ván vào lịch sử kèm nút `Save` thủ công. |
+| **History** | `HistoryPage.tsx` | Thống kê tổng số ván & tỷ lệ Thắng/Hòa/Thua, lọc kết quả, bàn cờ **Replay tương tác**, sao chép PGN (`Copy PGN`), nút **Analyze position** và nút **Learn from Wins** (`POST /api/games/learn` — tinh chỉnh nhẹ `lr=1e-5`, `1 epoch` chỉ từ nước đi của người chơi thắng AI, lưu riêng `history_finetuned.pt`). |
+| **Analyze** | `AnalyzePage.tsx` | Nhận chuỗi FEN nhập tay hoặc từ `History`, gọi `POST /api/analyze` để hiển thị danh sách Top-K nước đi kèm xác suất Policy, vẽ mũi tên gợi ý, thanh đánh giá Value và nút **Reset** bàn cờ. |
+| **Train** | `TrainPage.tsx` | Mặc định cấu hình `grandmaster` (`lichess_2015-01.pgn.zst`, `150.000` ván, `Elo ≥ 2000`, `SE-ResNet 192×12`, `use_se=true`, `10` epochs), khởi chạy/giám sát/dừng huấn luyện nền và vẽ biểu đồ Loss/Accuracy. |
+| **Model** | `ModelPage.tsx` | Hiển thị kiến trúc mô hình đang nạp (**SE-ResNet `192 × 12`**, `8.702.119` tham số, `use_se=True`, hiển thị metrics cả Supervised Learning lẫn AlphaZero), liệt kê danh sách checkpoint (`alphazero_best.pt`, `best.pt`) và chuyển đổi nóng tức thì. |
 
 ### 2.3. Hệ thống REST API Backend (`src/chess_ai/api/app.py`)
 
 | Nhóm | Endpoint | Vai trò |
 |---|---|---|
 | **Hệ thống & Model** | `GET /api/health` | Kiểm tra server đang hoạt động. |
-| | `GET /api/model` | Thông tin mô hình đang nạp (kiến trúc, số tham số, device, metrics). |
+| | `GET /api/model` | Thông tin mô hình đang nạp (kiến trúc `use_se`, số tham số, device, metrics). |
 | | `GET /api/checkpoints` | Liệt kê tất cả tệp `.pt` trong `checkpoints/` kèm `.meta.json`. |
-| | `POST /api/model/load` | Nạp một checkpoint chỉ định không cần restart server. |
-| | `POST /api/model/reload` | Nạp nóng (hot-reload) lại checkpoint mặc định `best.pt`. |
+| | `POST /api/model/load` | Nạp nóng một checkpoint chỉ định (tự tạo cache `.onnx` trên CPU). |
+| | `POST /api/model/reload` | Nạp nóng lại checkpoint mặc định mới nhất (`alphazero_best.pt` / `best.pt`). |
 | **Suy luận AI** | `POST /api/analyze` | Trả về `value` và Top-K nước đi hợp lệ cho một FEN. |
-| | `POST /api/move` | AI chọn 1 nước đi theo `Policy-only`, `1-ply Lookahead` hoặc `MCTS PUCT`. |
-| **Lịch sử ván đấu** | `GET /api/games` | Lấy danh sách các ván đấu đã lưu (mới nhất lên đầu). |
-| | `POST /api/games` | Lưu ván đấu mới vào `outputs/games_history.json`. |
-| | `DELETE /api/games/{game_id}` | Xóa một ván đấu cụ thể. |
-| | `DELETE /api/games` | Xóa toàn bộ lịch sử ván đấu. |
+| | `POST /api/move` | AI chọn nước tối ưu (Syzygy Tablebase ≤ 7 quân / Batched MCTS ONNX + Pondering). |
+| **Lịch sử & Tự học** | `GET /api/games`, `POST /api/games` | Đọc và lưu ván đấu vào `outputs/games_history.json`. |
+| | `POST /api/games/learn` | **Learn from Wins**: fine-tune an toàn (`lr=1e-5`, `1 epoch`) chỉ từ ván người thắng AI. |
+| | `DELETE /api/games/{game_id}`, `DELETE /api/games` | Xóa một ván đấu cụ thể hoặc xóa toàn bộ lịch sử. |
 | **Dữ liệu & Huấn luyện** | `GET /api/dataset`, `GET /api/configs` | Thông tin file PGN và cấu hình YAML sẵn có. |
 | | `GET /api/history` | Đọc lịch sử huấn luyện `outputs/history.json`. |
 | | `POST /api/train`, `GET /api/train/status`, `POST /api/train/stop` | Khởi chạy, giám sát và dừng tiến trình huấn luyện nền qua `TrainingManager`. |
@@ -156,9 +154,9 @@ $$\text{index}(\text{move}) = \text{from\_square} \times 64 + \text{to\_square} 
 - **Nhãn Value theo góc nhìn bên đang đi:** Quy đổi kết quả PGN (`1-0`, `0-1`, `1/2-1/2`) về `+1.0` (bên đang đi thắng), `0.0` (hòa), `-1.0` (bên đang đi thua).
 
 ### 3.4. Chống rò rỉ dữ liệu & Tăng cường dữ liệu (Augmentation)
-- **Chia theo ván (`split_by_game`, `val_split = 0.05`, `seed = 42`):** Gom toàn bộ thế cờ cùng `game_id` về chung một phía:
-  - Tập Train: `28.500` ván → **`1.969.483` thế cờ (`95,02%`)**.
-  - Tập Validation: `1.500` ván → **`103.244` thế cờ (`4,98%`)**.
+- **Chia theo ván (`split_by_game`, `val_split = 0.05`, `seed = 42`):** Gom toàn bộ thế cờ cùng `game_id` về chung một phía trên tập chính thức **`grandmaster` (150.000 ván Elo ≥ 2000, ~10,47 triệu thế cờ)**:
+  - Tập Train: `142.500` ván → **~`9.950.000` thế cờ (`95%`)**.
+  - Tập Validation: `7.500` ván → **~`520.000` thế cờ (`5%`)**.
 - **Color-Flip Augmentation (`augment = true`):** Trong lúc huấn luyện, với xác suất 50% mỗi mẫu được lật bàn cờ theo trục ngang (hàng `1 ↔ 8`), hoán đổi màu quân Trắng ↔ Đen và ánh xạ lại nước đi tương ứng (`mirror_move`), giúp nhân đôi hiệu dụng dữ liệu và học tính bất biến màu sắc.
 
 ---
@@ -173,26 +171,26 @@ Mô hình là một **Mạng nơ-ron tích chập dư đa nhiệm (Multi-Task Re
 
 ```mermaid
 flowchart TD
-    IN["Input Tensor<br/>(B, 15, 8, 8)"] --> STEM["Stem<br/>Conv2d(15 → 128, 3×3, pad=1, bias=False)<br/>+ BatchNorm2d(128) + ReLU"]
-    STEM --> RES["Residual Tower (8 × ResidualBlock)<br/>Mỗi khối: Conv3×3(128) → BN → ReLU<br/>→ Conv3×3(128) → BN → (+ Skip) → ReLU"]
+    IN["Input Tensor<br/>(B, 15, 8, 8)"] --> STEM["Stem<br/>Conv2d(15 → 192, 3×3, pad=1, bias=False)<br/>+ BatchNorm2d(192) + ReLU"]
+    STEM --> RES["SE-Residual Tower (12 × ResidualBlock, use_se=True)<br/>Mỗi khối: Conv3×3(192) → BN → ReLU<br/>→ Conv3×3(192) → BN → SE(192→24→192) → (+ Skip) → ReLU"]
 
-    RES --> PH1["Policy Conv<br/>Conv2d(128 → 2, 1×1) + BN(2) + ReLU<br/>Output: (B, 2, 8, 8)"]
+    RES --> PH1["Policy Conv<br/>Conv2d(192 → 2, 1×1) + BN(2) + ReLU<br/>Output: (B, 2, 8, 8)"]
     PH1 --> PH2["Flatten → (B, 128)<br/>Linear(128 → 4096)"]
     PH2 --> POUT["Policy Logits<br/>(B, 4096)"]
 
-    RES --> VH1["Value Conv<br/>Conv2d(128 → 1, 1×1) + BN(1) + ReLU<br/>Output: (B, 1, 8, 8)"]
+    RES --> VH1["Value Conv<br/>Conv2d(192 → 1, 1×1) + BN(1) + ReLU<br/>Output: (B, 1, 8, 8)"]
     VH1 --> VH2["Flatten → (B, 64)<br/>Linear(64 → 64) + ReLU<br/>Linear(64 → 1) + Tanh"]
     VH2 --> VOUT["Value Scalar<br/>(B, 1) ∈ [-1, 1]"]
 ```
 
-### 4.2. Chi tiết từng tầng & Phân bổ tham số (Cấu hình chính thức `128 × 8`)
+### 4.2. Chi tiết từng tầng & Phân bổ tham số (Cấu hình chính thức `SE-ResNet 192 × 12`)
 
 | Thành phần | Các lớp bên trong | Kích thước đầu ra | Số tham số |
 |---|---|---|---:|
-| **Stem** | `Conv2d(15→128, 3×3, bias=False)` + `BN(128)` + `ReLU` | `(B, 128, 8, 8)` | `17.536` |
-| **8 × ResidualBlock** | Mỗi khối gồm 2 × (`Conv2d(128→128, 3×3, bias=False)` + `BN(128)`) + Skip Connection (`out = ReLU(F(x) + x)`) | `(B, 128, 8, 8)` | `2.363.392` |
-| **Policy Head** | `Conv2d(128→2, 1×1, bias=False)` + `BN(2)` + `ReLU` → `Flatten(128)` → `Linear(128→4096)` | `(B, 4096)` | `528.644` |
-| **Value Head** | `Conv2d(128→1, 1×1, bias=False)` + `BN(1)` + `ReLU` → `Flatten(64)` → `Linear(64→64)` + `ReLU` → `Linear(64→1)` + `tanh` | `(B, 1)` | `4.355` |
+| **Stem** | `Conv2d(15→192, 3×3, bias=False)` + `BN(192)` + `ReLU` | `(B, 192, 8, 8)` | `26.304` |
+| **12 × SE-ResidualBlock** | Mỗi khối gồm 2 × (`Conv2d(192→192, 3×3, bias=False)` + `BN(192)`) + `SqueezeExcitation(192, r=8)` + Skip Connection | `(B, 192, 8, 8)` | `8.142.336` |
+| **Policy Head** | `Conv2d(192→2, 1×1, bias=False)` + `BN(2)` + `ReLU` → `Flatten(128)` → `Linear(128→4096)` | `(B, 4096)` | `528.772` |
+| **Value Head** | `Conv2d(192→1, 1×1, bias=False)` + `BN(1)` + `ReLU` → `Flatten(64)` → `Linear(64→64)` + `ReLU` → `Linear(64→1)` + `tanh` | `(B, 1)` | `4.707` |
 | **Tổng cộng** | **`ChessPolicyValueNet(channels=192, num_res_blocks=12, use_se=True)`** | **2 đầu ra song song** | **`8.702.119`** |
 
 ### 4.3. Tại sao chọn ResNet đa nhiệm?
@@ -233,8 +231,8 @@ $$L_{\text{total}} = L_{\text{policy}} + \lambda \cdot L_{\text{value}}, \quad \
 | `max_power` (Colab Pro, 6 Epochs, $\lambda=1.0$) | 100.000 ván Elo ≥ 1500 | `128 × 10` (`3.504.775` params) | `2.693` | `43.46%` | `71.03%` | `0.789` | `< 0.5%` |
 | **`grandmaster` (Hiện hành · L4 GPU, 10 Epochs, $\lambda=1.0$)** | **150.000 ván Elo ≥ 2000 (~10,4M thế cờ)** | **SE-ResNet `192 × 12` (`8.702.119` params)** | **`2.467`** | **`47.97%`** | **`75.99%`** | **`0.793`** | **`0.55%` *(không overfit)*** |
 
-- **Khai cuộc thế cờ ban đầu:** `e4 (58.6%)`, `d4 (19.2%)`, `e3 (6.3%)`, `g3 (3.2%)`, `c4 (2.7%)`.
-- **Kiểm chứng đơn điệu Value Head:** Hơn 1 Hậu (`+0.116`) > Thế khởi đầu (`+0.050`) > Kém 1 Hậu (`-0.007`).
+- **Khai cuộc thế cờ ban đầu (`checkpoints/best.pt` 8,70M):** `e4 (46.6%)`, `d4 (27.5%)`, `Nf3 (7.0%)`, `c4 (4.1%)`, `e3 (3.2%)`.
+- **Kiểm chứng đối xứng Value Head (`checkpoints/best.pt`):** Trắng hơn 1 Hậu (`+0.6515`) > Thế khởi đầu (`+0.0233`) > Trắng kém 1 Hậu (`-0.6635`).
 
 ---
 
@@ -265,46 +263,34 @@ $$\text{score}(a_i) = 0.55 \cdot \frac{v_{\text{ta}}(a_i) + 1}{2} + 0.45 \cdot \
 
    (với $\tilde{p}(a_i)$ là xác suất Policy chuẩn hóa lại trên nhóm ứng viên an toàn). Chọn `argmax` khi $T=0$ hoặc lấy mẫu Softmax khi $T>0$.
 
-### 6.3. Chế độ 3 — `MCTS (PUCT kiểu AlphaZero)` (`mcts_simulations > 0`, mặc định `64` trên Web)
+### 6.3. Chế độ 3 — `Batched MCTS nâng cao + ONNX Runtime + Pondering + Syzygy` (Mặc định trên Web)
 
-Cài đặt trong lớp `PolicyValueMCTS` (`src/chess_ai/evaluation/mcts.py`). Mỗi nút `_MCTSNode` lưu: xác suất tiên nghiệm `prior` $P(s,a)$, số lượt thăm `visit_count` $N(s,a)$, tổng giá trị `value_sum` $W(s,a)$ (theo góc nhìn nút cha, nên $Q(s,a) = W(s,a) / N(s,a)$ dùng trực tiếp không cần đảo dấu lại).
+Cài đặt trong `PolicyValueMCTS` (`src/chess_ai/evaluation/mcts.py`), `PolicyValueEngine` (`predict.py`) và `tablebase.py`:
+- **Tăng tốc CPU bằng ONNX Runtime (`predict.py`):** Tự động xuất và cache `.onnx` khi nạp checkpoint trên CPU (nhanh hơn **1,57×** so với PyTorch FP32, sai số `3,28e-7`), giữ PyTorch cho GPU/training.
+- **Batched MCTS chuẩn AlphaZero/Lc0:**
+  - **Selection:** Công thức Dynamic PUCT (`c_base = 19652.0`) + **First Play Urgency (FPU reduction = 0.25)** + **Virtual Loss** phân tán batch.
+  - **Fast-mode (`max_time_sec ≤ 0.25s`, mặc định Web `0.12s`):** Tự động dùng `batch_size = 4` và thu hẹp `max_children = 10` nước tinh hoa theo Policy → đạt **32 mô phỏng & độ sâu tới 8 ply trong ~136 ms** trên CPU.
+  - **Exact Proven Mate Solver Backup:** Lan truyền chứng minh thắng/thua chắc chắn (giải 100% Mate-in-1 & Mate-in-2, né tự sát).
+  - **Cross-Move Tree Reuse + Persistent LRU Cache (8.192 mục) + Background Pondering:** Luồng nền tính ngầm tối đa **6 giây / 1.200 mô phỏng** trong lúc chờ người chơi (tăng số mô phỏng lên **3,2×–6×+** mà thời gian chờ vẫn `≤ 0,12s`).
+  - **Syzygy Endgame Tablebase (≤ 7 quân):** Khóa tàn cuộc chuẩn 100% (ưu tiên offline `data/syzygy/` ≤ 5 quân, mặc định Lichess Tablebase API có keep-alive & LRU cache, rơi về MCTS nếu mất mạng).
+  - **Smart Opening Variety:** Đa dạng khai cuộc tinh hoa trong 6 nước đầu (chênh lệch Q ≤ 0,03 và lượt thăm ≥ 35% nước #1) ngay ở `temperature = 0`.
 
-Trước khi chạy cây, hệ thống kiểm tra nhanh Mate-in-1 để kết thúc tức thì nếu có. Sau đó lặp lại `num_simulations` vòng (tùy chỉnh `16–160` trên giao diện Web), mỗi vòng gồm **4 pha**:
+### 6.4. So sánh thực nghiệm các chế độ suy luận (trên `alphazero_best.pt` / `best.pt` 8,70M)
 
-1. **Pha 1 — Selection (Chọn nhánh từ gốc xuống lá):**
-   Đi xuống cây theo công thức **PUCT** (cân bằng giữa khai thác nhánh mạnh $Q$ và khám phá nhánh tiềm năng $P$ ít thăm):
-
-$$a^* = \arg\max_{a} \left[ Q(s, a) + c_{\text{puct}} \cdot P(s, a) \cdot \frac{\sqrt{N(s)}}{1 + N(s, a)} \right], \quad c_{\text{puct}} = 1.5$$
-
-2. **Pha 2 & 3 — Expansion & Evaluation (Mở rộng & Đánh giá nút lá):**
-   - Nếu nút lá là trạng thái kết thúc thực tế: trả `-1.0` nếu bị chiếu bí, `0.0` nếu hòa.
-   - Nếu là nút bên trong cây (`not is_root`) và bên đang đi có nước chiếu hết ngay (`_find_mate_in_one_fast`): trả `+1.0` (nhờ đó MCTS nhìn xuyên nhiều ply để phát hiện **Mate-in-2** bắt buộc như `Rd8+ Rxd8 Rxd8#`!).
-   - Tra **Transposition Eval Cache** theo khóa `(board.epd(), last_move_uci)` để tránh chạy mạng lặp lại trên cùng một thế cờ. Nếu chưa có trong cache, gọi `engine.evaluate(board, last_move)` lấy `(probs, value)`.
-   - Tạo nút con cho tối đa `max_children = 24` nước hợp lệ có xác suất Policy cao nhất (khi phong cấp ưu tiên phong Hậu), chuẩn hóa lại tổng `prior = 1.0`.
-
-3. **Pha 4 — Backpropagation (Lan truyền ngược):**
-   Cập nhật ngược từ nút lá lên gốc dọc theo `path`, **đảo dấu giá trị ở mỗi tầng** vì lượt đi luân phiên giữa hai bên:
-   `node.visit_count += 1`, `node.value_sum += value`, `value = -value`.
-
-4. **Chọn nước cuối cùng tại nút gốc:**
-   - Khi `temperature <= 0`: chọn nước có `(visit_count, q_value, prior)` lớn nhất.
-   - Khi `temperature > 0`: lấy mẫu theo phân phối lượt thăm $\pi(a) \propto N(s, a)^{1/T}$ (tính trong log-space để ổn định số học khi $T$ nhỏ).
-
-### 6.4. So sánh thực nghiệm 3 chế độ suy luận (trên checkpoint `best.pt` mới nhất)
-
-| Chế độ suy luận | 10 ván vs Random Bot | Điểm (Score) | Độ trễ TB (CPU) | Năng lực chiến thuật |
-|---|---|---:|---:|---|
-| **Policy-only** (`lookahead=0`) | `W=6, D=4, L=0` | `80.0%` | `~4.7 ms` | Phản xạ tức thì theo trực giác Policy, có thể hòa lặp nước |
-| **Smart Lookahead** (`1-ply`) | `W=10, D=0, L=0` | **`100.0%`** | `~27.3 ms` | Giải 100% Mate-in-1, tránh tự sát Mate-in-1 |
-| **MCTS PUCT** (`48–64 sims`) | `W=10, D=0, L=0` | **`100.0%`** | `~404 ms` *(64 sims)* | Tìm kiếm sâu 2–4+ ply thuần Policy–Value, giải được **Mate-in-2** |
+| Chế độ suy luận | Đấu vs Random Bot | Độ trễ (CPU) | Năng lực chiến thuật |
+|---|---|---:|---|
+| **Policy-only** (`lookahead=0`) | `80%` | `~15 ms` | Phản xạ tức thì theo trực giác Policy, dễ sót chiến thuật |
+| **Smart Lookahead** (`1-ply`) | **`100%` (10/10)** | `~40 ms` | Giải 100% Mate-in-1, tránh tự sát Mate-in-1 |
+| **Batched MCTS + ONNX + Pondering + Syzygy** | **`100%` (Toàn thắng)** | **`~120 ms`** | Sâu tới **8 ply** trong 0,12s (3,2×–6×+ sims khi Pondering), giải Mate-in-1/2 và tàn cuộc ≤ 7 quân chuẩn 100% |
 
 ---
 
 ## 7. Độ tin cậy & Kiểm thử tự động
 
-Toàn bộ các thành phần cốt lõi đều được bao phủ bởi **29 kiểm thử tự động (`pytest -q` → 29/29 passed)** cùng kiểm tra tĩnh Frontend (`tsc --noEmit`, `npm run build`):
+Toàn bộ các thành phần cốt lõi đều được bao phủ bởi **43 kiểm thử tự động (`pytest -q` → 43/43 passed)** cùng kiểm tra tĩnh Frontend (`tsc --noEmit`, `npm run build`):
 
 - `tests/test_encoding.py`: Kiểm thử `board_to_tensor` (`15×8×8`), mã hóa/giải mã 4.096 lớp, `legal_moves_mask`, phép đối xứng màu.
 - `tests/test_dataset.py`: Kiểm thử đọc PGN, gán nhãn Value theo bên đi và xác minh `split_by_game` không rò rỉ dữ liệu.
-- `tests/test_model.py`: Kiểm thử forward/output shape của `ChessPolicyValueNet`, `Smart Lookahead` tìm Mate-in-1 & tránh tự sát Mate-in-1, và `MCTS PUCT` giải Mate-in-1 lẫn **Mate-in-2 bắt buộc (`Rd8+ Rxd8 Rxd8#`)**.
-- `tests/test_api.py`: Kiểm thử toàn bộ REST API FastAPI, gồm `/api/move` với `last_move`, `lookahead`, `mcts_simulations` và vòng đời CRUD `/api/games` của `GameHistoryStore`.
+- `tests/test_model.py`: Kiểm thử `ResNet` & `SE-ResNet`, `Smart Lookahead`, `Batched MCTS` (Mate-in-1/Mate-in-2, Tree Reuse, Proven Solver) và vòng lặp `AlphaZero Self-Play & Arena`.
+- `tests/test_upgrades.py`: Kiểm thử **ONNX Runtime CPU export & parity (<1e-4)**, **Background Pondering đa luồng** và **Syzygy Endgame Tablebase (≤ 7 quân)**.
+- `tests/test_api.py`: Kiểm thử toàn bộ REST API FastAPI (7 test), gồm `/api/move`, `/api/games` CRUD và `/api/games/learn`.
