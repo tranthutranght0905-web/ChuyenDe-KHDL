@@ -487,25 +487,25 @@ python scripts/play.py --checkpoint checkpoints/best.pt --vs random --games 10 -
 ```
 
 ## 4.5. Kiểm thử và chất lượng
-- **40/40 test pass** bằng `pytest` (33 test core & AlphaZero + 7 test API), bao gồm: biểu diễn bàn cờ 15 kênh, mã hoá/giải mã nước đi, mask hợp lệ, đối xứng mirror, forward của mạng **ResNet & SE-ResNet**, **Smart Lookahead 1-ply**, **Batched MCTS PUCT** (Virtual Loss, FPU, Tree Reuse, Proven Mate Solver giải chiếu hết 1–2 nước và né tự sát), vòng lặp **AlphaZero Self-Play RL & Arena**, pipeline dataset chống rò rỉ, và toàn bộ endpoint API (kể cả `/api/games` CRUD và `/api/games/learn`).
+- **43/43 test pass** bằng `pytest` (36 test core/upgrades/AlphaZero + 7 test API), bao gồm: biểu diễn bàn cờ 15 kênh, mã hoá/giải mã nước đi, mask hợp lệ, đối xứng mirror, forward của mạng **ResNet & SE-ResNet**, **ONNX Runtime CPU export & kiểm chứng độ khớp số học (<1e-4)**, **Smart Lookahead 1-ply**, **Batched MCTS PUCT** (Virtual Loss, FPU, Fast-mode `4×10`, Tree Reuse, **Background Pondering đa luồng**, Proven Mate Solver giải chiếu hết 1–2 nước và né tự sát), **Syzygy Endgame Tablebase (≤ 7 quân)**, vòng lặp **AlphaZero Self-Play RL & Arena**, pipeline dataset chống rò rỉ, và toàn bộ endpoint API (kể cả `/api/games` CRUD và `/api/games/learn`).
 - Frontend: `tsc --noEmit` và `npm run build` đều sạch không lỗi.
 
 ## 4.6. Kết quả đạt được
 1. Pipeline dữ liệu hoàn chỉnh: Lichess PGN (`2015-01`, Elo ≥ 2000) → tensor 15 kênh, nhãn Policy/Value, chia tập theo ván chống Data Leakage, hỗ trợ `--resume auto` tự động huấn luyện tiếp từ `last.pt`.
 2. Kiến trúc **SE-ResNet `192×12` (`8,702,119` tham số, chuẩn Leela Chess Zero)** huấn luyện trên Colab Pro L4 GPU (150.000 ván Elo ≥ 2000, 10 epochs): **`Val Top-1 = 47.97%`**, **`Val Top-3 = 75.99%`**, **`Val Loss = 2.467`**, **`Value MAE = 0.793`**.
-3. Tích hợp trọn vẹn **Batched MCTS (PUCT + Virtual Loss + FPU + Mate Solver + Tree Reuse + Smart Opening Variety)** thuần Policy–Value (không dùng Minimax, Alpha–Beta hay bảng điểm quân) và vòng lặp **AlphaZero Self-Play RL + Arena Gating**.
-4. Ứng dụng web 5 phân hệ (**Play** với click hiện nước hợp lệ & chế độ MCTS tối ưu mạnh nhất / **Analyze** / **History + Replay + Learn from Wins** / **Train** / **Model**), tích hợp **Lichess Bot API (`scripts/lichess_bot.py`)** tự bắt kèo online, chia sẻ mạng LAN Wi-Fi (`--host 0.0.0.0`), kèm **40/40 test pass**.
+3. Tích hợp trọn vẹn **Batched MCTS nâng cao** thuần Policy–Value (**ONNX Runtime CPU 1,57×**, Fast-mode `batch 4 × top-10` đạt **8 ply trong ~136 ms**, **Background Pondering**, **Syzygy Endgame Tablebase ≤ 7 quân**, FPU, Mate Solver, Tree Reuse, Smart Opening Variety) và vòng lặp **AlphaZero Self-Play RL + Arena Gating**.
+4. Ứng dụng web 5 phân hệ (**Play** với click hiện nước hợp lệ & chế độ MCTS tối ưu mạnh nhất / **Analyze** / **History + Replay + Learn from Wins `lr=1e-5`** / **Train** / **Model**), tích hợp **Lichess Bot API (`scripts/lichess_bot.py`)** tự bắt kèo online, chia sẻ mạng LAN Wi-Fi (`--host 0.0.0.0`), kèm **43/43 test pass**.
 
 ## 4.7. Hạn chế
 - Nhãn Value học từ kết quả cuối ván vẫn còn nhiễu (`MAE ≈ 0.79`), chưa dùng nhãn Value từ engine distillation (Lichess `[%eval]`).
 - Chưa mã hoá riêng phong cấp dưới Hậu và các kênh quyền nhập thành / *en passant* / lịch sử nhiều nước.
-- Do giới hạn phần cứng 1 GPU Colab, số ván AlphaZero Self-Play còn nhỏ so với tập Lichess 150k ván nên cần nhiều vòng lặp hơn để bản Self-Play vượt qua bản nền Grandmaster.
+- Khi suy luận trên CPU laptop ở mức 0,12s/nước, dù đã có ONNX Runtime + Fast-mode + Pondering, chiều sâu vẫn chưa bằng hạ tầng GPU chuyên dụng (800–1.500 sims/nước); đồng thời quy mô 5 vòng AlphaZero Self-Play còn nhỏ so với tập Lichess 150k ván.
 
 ## 4.8. Hướng phát triển
-1. **Background Pondering & ONNX Runtime:** Suy nghĩ ngầm trong lúc đối thủ đang tính toán và biên dịch ONNX tối ưu CPU để tăng tốc suy luận thêm 2–4 lần.
-2. **Dataset giá trị chất lượng cao** (Lichess `[%eval]` distillation) để Value Head phân biệt sắc bén lợi thế chiến thuật.
+1. **Triển khai máy chủ GPU chuyên dụng (hoặc Colab GPU + Cloudflare Tunnel):** đạt 800–1.500+ mô phỏng Batched MCTS trong 0,2s/nước.
+2. **Dataset Elo ≥ 2.300–2.400 (bỏ cờ Bullet) + Lichess `[%eval]` distillation** để Value Head phân biệt sắc bén lợi thế chiến thuật.
 3. **Mở rộng biểu diễn bàn cờ & nước đi:** bổ sung kênh nhập thành, *en passant*, lịch sử 8 nước và không gian 4.672 lớp chuẩn AlphaZero.
-4. **Tích hợp Syzygy Endgame Tablebase & Opening Book** để tối ưu hoá tuyệt đối khai cuộc và tàn cuộc.
+4. **Mở rộng AlphaZero Self-Play RL** (20–30 vòng, ≥ 200 sims/nước) và tích hợp Syzygy 5 quân offline + chấm điểm centipawn loss cho trang History.
 5. **Đóng gói triển khai:** Docker và triển khai cloud công khai.
 
 ## 4.9. Kết luận
@@ -561,4 +561,4 @@ cd web; npm run dev                     # dev server (http://localhost:5173)
 | Value MAE | 0.810 | 0.813 | 0.789 | **0.793** |
 | Suy luận nâng cao | Policy-only | Lookahead & MCTS | MCTS PUCT + AlphaZero | **Batched MCTS (Virtual Loss + FPU + Mate Solver + Tree Reuse)** |
 | Tính năng mở rộng | CLI | Web UI 5 trang | AlphaZero Self-Play RL | **Learn from Wins + Lichess Bot + Resume + LAN Wi-Fi** |
-| Kiểm thử | 21/21 pass | 29/29 pass | 35/35 pass | **40/40 pass** |
+| Kiểm thử | 21/21 pass | 29/29 pass | 35/35 pass | **43/43 pass** |

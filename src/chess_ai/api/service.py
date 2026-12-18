@@ -53,6 +53,7 @@ import torch.nn as nn
 from ..config import to_dict
 from ..data.encoding import board_to_tensor, move_to_index
 from ..evaluation.predict import PolicyValueEngine, load_model_from_checkpoint, predict_top_moves
+from ..evaluation.tablebase import probe_endgame_tablebase
 from ..utils.logging_utils import get_logger
 from ..utils.seed import resolve_device
 
@@ -186,16 +187,21 @@ class ModelService:
 
         # Nạp ngoài lock (phần tốn thời gian nhất), sau đó mới cập nhật state.
         model, cfg, raw = load_model_from_checkpoint(path, device=self.device)
+        new_engine = PolicyValueEngine(model, device=self.device, checkpoint_path=path)
 
         with self._lock:
+            if self.engine is not None:
+                self.engine.stop_pondering()
             self.model = model
             self.cfg = cfg
             self.checkpoint_path = path
             self.epoch = raw.get("epoch")
             self.metrics = raw.get("metrics")
-            self.engine = PolicyValueEngine(model, device=self.device)
+            self.engine = new_engine
 
-        self.logger.info("Loaded checkpoint %s", path.name)
+        self.logger.info(
+            "Loaded checkpoint %s (backend=%s)", path.name, new_engine.backend_name
+        )
         return self.info()
 
     # ==================================================================
@@ -284,6 +290,9 @@ class ModelService:
         if self.engine is None:
             raise NoModelError("No model loaded. Train one or load a checkpoint first.")
 
+        # Dừng ngay luồng tính ngầm (nếu đang chạy) trước khi xử lý nước đi mới.
+        self.engine.stop_pondering()
+
         board = chess.Board(fen)
         parsed_last_move: Optional[chess.Move] = None
         if last_move:
@@ -291,6 +300,17 @@ class ModelService:
                 parsed_last_move = chess.Move.from_uci(last_move.strip())
             except ValueError:
                 parsed_last_move = None
+
+        # Khóa tàn cuộc tuyệt đối bằng Syzygy Tablebase (<= 7 quân, không nhập thành).
+        if mcts_simulations > 0 and temperature <= 0:
+            tb_hit = probe_endgame_tablebase(board)
+            if tb_hit is not None:
+                tb_move, tb_val = tb_hit
+                return {
+                    "uci": tb_move.uci(),
+                    "san": _safe_san(board, tb_move),
+                    "value": tb_val,
+                }
 
         effective_time = (
             max_time_sec
@@ -306,6 +326,18 @@ class ModelService:
             max_time_sec=effective_time,
         )
 
+        # Background Pondering: mở rộng sẵn cây MCTS trong lúc chờ người chơi suy nghĩ.
+        if mcts_simulations > 0 and effective_time is not None:
+            next_board = board.copy(stack=True)
+            next_board.push(move)
+            if not next_board.is_game_over(claim_draw=True):
+                self.engine.start_pondering(
+                    next_board,
+                    last_move=move,
+                    max_time_sec=6.0,
+                    max_simulations=1200,
+                )
+
         return {
             "uci": move.uci(),
             "san": _safe_san(board, move),
@@ -315,8 +347,8 @@ class ModelService:
     def learn_from_winning_games(
         self,
         games: List[Dict[str, Any]],
-        epochs: int = 2,
-        lr: float = 5e-5,
+        epochs: int = 1,
+        lr: float = 1e-5,
         batch_size: int = 64,
         output_name: str = "history_finetuned.pt",
     ) -> Dict[str, Any]:

@@ -146,8 +146,8 @@ class GameRecord(GameRecordCreate):
 class LearnHistoryRequest(BaseModel):
     """Body của ``POST /api/games/learn`` — fine-tune nhẹ chỉ từ nước đi của bên thắng."""
 
-    epochs: int = Field(2, ge=1, le=5)
-    lr: float = Field(5e-5, ge=1e-6, le=1e-3)
+    epochs: int = Field(1, ge=1, le=5)
+    lr: float = Field(1e-5, ge=1e-6, le=1e-3)
 
 
 class LearnHistoryResponse(BaseModel):

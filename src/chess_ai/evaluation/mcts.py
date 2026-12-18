@@ -39,6 +39,7 @@ Quy ước dấu của ``_MCTSNode``:
 from __future__ import annotations
 
 import math
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -148,13 +149,76 @@ class PolicyValueMCTS:
         self._last_root_epd: Optional[str] = None
         self._last_chosen_move: Optional[chess.Move] = None
 
+        # Bảo vệ đa luồng cho Background Pondering (nghĩ ngầm lúc chờ người chơi).
+        self._tree_lock = threading.RLock()
+        self._ponder_stop = threading.Event()
+        self._ponder_thread: Optional[threading.Thread] = None
+
+    def stop_pondering(self) -> None:
+        """Dừng ngay luồng tính ngầm (nếu đang chạy) và chờ thoát sạch."""
+        self._ponder_stop.set()
+        thread = self._ponder_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.5)
+        self._ponder_thread = None
+        self._ponder_stop.clear()
+
+    def start_pondering(
+        self,
+        board: chess.Board,
+        last_move: Optional[chess.Move] = None,
+        max_time_sec: float = 6.0,
+        max_simulations: int = 1200,
+    ) -> None:
+        """Mở rộng sẵn cây MCTS ở luồng nền trong lúc đối thủ đang suy nghĩ.
+
+        ``board`` là thế cờ NGAY SAU nước đi của AI (tức đến lượt đối thủ).
+        Khi đối thủ đi nước ``m``, :meth:`_try_reuse_subtree` khớp trực tiếp nhánh
+        1-ply ``_last_root.children[m]`` và kế thừa toàn bộ lượt mô phỏng đã tích lũy.
+        """
+        if not self.reuse_tree or max_time_sec <= 0 or board.is_game_over(claim_draw=True):
+            return
+
+        self.stop_pondering()
+        board_copy = board.copy(stack=True)
+        stop_ev = self._ponder_stop
+
+        def _worker() -> None:
+            try:
+                with self._tree_lock:
+                    if stop_ev.is_set():
+                        return
+                    prev_sims = self.num_simulations
+                    self.num_simulations = max(prev_sims, int(max_simulations))
+                    try:
+                        self.search(
+                            board_copy,
+                            last_move=last_move,
+                            add_noise=False,
+                            stop_on_proven_win=False,
+                            max_time_sec=max_time_sec,
+                            stop_event=stop_ev,
+                            _internal_ponder=True,
+                        )
+                    finally:
+                        self.num_simulations = prev_sims
+            except Exception:
+                pass  # Pondering là phụ trợ, không bao giờ làm crash server.
+
+        self._ponder_thread = threading.Thread(
+            target=_worker, name="mcts-ponder", daemon=True
+        )
+        self._ponder_thread.start()
+
     def reset_cache(self) -> None:
         """Xoá sạch cây MCTS và bộ nhớ đệm (khi bắt đầu ván mới hoặc đổi model)."""
-        self._eval_cache.clear()
-        self._last_root = None
-        self._last_root_board = None
-        self._last_root_epd = None
-        self._last_chosen_move = None
+        self.stop_pondering()
+        with self._tree_lock:
+            self._eval_cache.clear()
+            self._last_root = None
+            self._last_root_board = None
+            self._last_root_epd = None
+            self._last_chosen_move = None
 
     def _apply_dirichlet_noise(self, root: _MCTSNode) -> None:
         """Thêm nhiễu Dirichlet vào prior tại nút gốc (chuẩn AlphaZero Self-Play).
@@ -242,6 +306,7 @@ class PolicyValueMCTS:
         board: chess.Board,
         probs: torch.Tensor,
         value: float,
+        max_children_override: Optional[int] = None,
     ) -> float:
         """Gán danh sách nút con từ phân phối Policy ``probs`` cho ``node``."""
 
@@ -264,10 +329,15 @@ class PolicyValueMCTS:
             scored_moves.append((move, prior))
 
         total_legal = len(scored_moves)
-        # Giữ top max_children nước theo Policy prior để cây gọn và sâu hơn.
-        if total_legal > self.max_children:
+        limit = (
+            max(1, int(max_children_override))
+            if max_children_override is not None
+            else self.max_children
+        )
+        # Giữ top `limit` nước theo Policy prior để cây gọn và sâu hơn.
+        if total_legal > limit:
             scored_moves.sort(key=lambda item: item[1], reverse=True)
-            scored_moves = scored_moves[: self.max_children]
+            scored_moves = scored_moves[:limit]
             node.all_legal_expanded = False
         else:
             node.all_legal_expanded = True
@@ -317,6 +387,7 @@ class PolicyValueMCTS:
         root: _MCTSNode,
         board: chess.Board,
         last_move: Optional[chess.Move],
+        max_children_override: Optional[int] = None,
     ) -> float:
         """Mở rộng nút gốc (tận dụng cache nếu có)."""
 
@@ -335,7 +406,9 @@ class PolicyValueMCTS:
         else:
             probs, value = cached
 
-        return self._populate_children(root, board, probs, value)
+        return self._populate_children(
+            root, board, probs, value, max_children_override=max_children_override
+        )
 
     def _update_proven(self, node: _MCTSNode) -> None:
         """Lan truyền chứng minh thắng/thua chính xác (Exact Mate Solver Backup)."""
@@ -423,13 +496,36 @@ class PolicyValueMCTS:
         add_noise: bool = False,
         stop_on_proven_win: bool = False,
         max_time_sec: Optional[float] = None,
+        stop_event: Optional[threading.Event] = None,
+        _internal_ponder: bool = False,
     ) -> Tuple[Dict[chess.Move, _MCTSNode], float]:
         """Chạy ``num_simulations`` lượt Batched MCTS từ ``board`` và trả về ``(children, root_eval)``.
 
         Khi ``add_noise=True`` (dùng trong AlphaZero Self-Play), luôn tạo cây mới và
         trộn nhiễu Dirichlet vào prior tại nút gốc để tăng khám phá.
         """
+        if not _internal_ponder:
+            self.stop_pondering()
 
+        with self._tree_lock:
+            return self._search_locked(
+                board,
+                last_move=last_move,
+                add_noise=add_noise,
+                stop_on_proven_win=stop_on_proven_win,
+                max_time_sec=max_time_sec,
+                stop_event=stop_event,
+            )
+
+    def _search_locked(
+        self,
+        board: chess.Board,
+        last_move: Optional[chess.Move] = None,
+        add_noise: bool = False,
+        stop_on_proven_win: bool = False,
+        max_time_sec: Optional[float] = None,
+        stop_event: Optional[threading.Event] = None,
+    ) -> Tuple[Dict[chess.Move, _MCTSNode], float]:
         reused: Optional[_MCTSNode] = None
         if not add_noise:
             reused = self._try_reuse_subtree(board, last_move)
@@ -437,8 +533,15 @@ class PolicyValueMCTS:
         root = reused if reused is not None else _MCTSNode(prior=1.0)
         root.proven = 0  # Không dùng trạng thái proven cũ ở tầng gốc nếu tái sử dụng.
 
+        # Chế độ nhanh trên Web (<= 0.25s): thu hẹp top-10 nước tinh hoa theo Policy và
+        # dùng batch nhỏ (4) để chạy được nhiều vòng lặp liên tiếp -> đào sâu thêm 2-3 tầng.
+        is_fast_mode = (not add_noise) and (max_time_sec is not None) and (max_time_sec <= 0.25)
+        fast_max_children = min(self.max_children, 10) if is_fast_mode else None
+
         # Mở rộng nút gốc trước.
-        root_eval = self._expand_root(root, board, last_move)
+        root_eval = self._expand_root(
+            root, board, last_move, max_children_override=fast_max_children
+        )
         if not root.children:
             return {}, root_eval
 
@@ -455,14 +558,16 @@ class PolicyValueMCTS:
             return root.children, root_eval
 
         sims_done = 0
-        # Khi giới hạn thời gian ngắn (Fast mode <= 0.25s), dùng batch nhỏ (8) để cây
-        # kịp đào sâu nhiều tầng (2–3 ply) thay vì dồn hết thời gian vào 1 batch rộng duy nhất.
-        adaptive_batch = min(self.batch_size, 8) if (max_time_sec is not None and max_time_sec <= 0.25) else self.batch_size
+        adaptive_batch = min(self.batch_size, 4) if is_fast_mode else self.batch_size
         effective_batch = min(adaptive_batch, self.num_simulations)
         use_batch_eval = hasattr(self.engine, "evaluate_batch")
         deadline = (time.perf_counter() + max_time_sec) if (max_time_sec is not None and max_time_sec > 0) else None
 
         while sims_done < self.num_simulations:
+            # Dừng tức thì nếu luồng nền nhận tín hiệu dừng (người chơi vừa đi nước mới).
+            if stop_event is not None and stop_event.is_set():
+                break
+
             # Giới hạn thời gian suy nghĩ tối đa (Time Budget chuẩn engine cờ vua) sau ít nhất 1 batch.
             if deadline is not None and sims_done > 0 and time.perf_counter() >= deadline:
                 break
@@ -567,7 +672,9 @@ class PolicyValueMCTS:
                         self._eval_cache.put(cache_key, (probs, value))
                     else:
                         probs, value = cached
-                    leaf_value = self._populate_children(leaf, sim_board, probs, value)
+                    leaf_value = self._populate_children(
+                        leaf, sim_board, probs, value, max_children_override=fast_max_children
+                    )
 
                 self._backpropagate(path, leaf_value)
 

@@ -30,16 +30,17 @@ Mạng nơ-ron **SE-ResNet Policy–Value** (`ChessPolicyValueNet`) nhận thế
 
 1. **Kiến trúc SE-ResNet chuẩn Leela Chess Zero (`src/chess_ai/models/policy_value_net.py`):**
    - Tích hợp khối **Squeeze-and-Excitation (`use_se=True`)** trong mỗi Residual Block giúp mạng tập trung chú ý toàn cục trên bàn cờ 8×8; tương thích ngược 100% với các checkpoint ResNet cũ (`use_se=False`).
-2. **Batched MCTS nâng cao (`src/chess_ai/evaluation/mcts.py`):**
-   - **Batched Neural Net Evaluation + Virtual Loss** (gom nhiều lá forward 1 lượt GPU/CPU).
+2. **Batched MCTS nâng cao (`src/chess_ai/evaluation/mcts.py`, `predict.py`, `tablebase.py`):**
+   - **ONNX Runtime CPU Accelerator:** Tự động xuất & cache `.onnx` trên CPU (nhanh hơn **1,57×** so với PyTorch FP32, sai số `3.28e-7`), giữ PyTorch làm nền tảng & fallback trên GPU.
+   - **Batched Neural Net Evaluation + Virtual Loss** (ở Fast mode `≤ 0.25s`: `batch_size = 4`, thu hẹp `max_children = 10` nước tinh hoa giúp đạt **8 ply trong ~136 ms**).
    - **First Play Urgency (FPU Reduction — chuẩn Lc0/KataGo)** & **Dynamic `c_puct` Scaling**.
    - **Exact Proven Win / Loss Mate Solver Backup** (lan truyền chứng minh chiếu bí bắt buộc & né nước tự sát).
-   - **Cross-Move Tree Reuse + Persistent LRU Cache (8.192 thế cờ)** + **Dừng sớm toán học** + **Adaptive Time Budget**.
-   - **Smart Opening Variety:** Đa dạng khai cuộc tinh hoa ngay ở `temperature = 0` trong 6 nước đầu mà không giảm sức mạnh.
+   - **Cross-Move Tree Reuse + Persistent LRU Cache (8.192 thế cờ) + Background Pondering** (tính ngầm tới 6s / 1.200 mô phỏng lúc chờ người chơi) + **Dừng sớm toán học** + **Smart Opening Variety**.
+   - **Syzygy Endgame Tablebase (≤ 7 quân):** Khóa tàn cuộc tuyệt đối (ưu tiên offline `data/syzygy/`, mặc định Lichess Tablebase API có keep-alive & LRU cache).
 3. **AlphaZero Self-Play RL & Arena Gating (`src/chess_ai/training/alphazero.py`, `src/chess_ai/evaluation/arena.py`):**
    - Vòng lặp khép kín: Self-Play → Replay Buffer (có đối xứng bàn cờ) → Soft Cross-Entropy + MSE Loss → Arena đấu đối kháng đổi màu Trắng/Đen tính `ΔElo` (chỉ chấp nhận model mới khi vượt ngưỡng gating, chống suy giảm mô hình).
 4. **Human-in-the-Loop — Learn from Wins (`POST /api/games/learn`):**
-   - Cho phép AI fine-tune nhẹ (`lr = 5e-5`) **chỉ từ các nước đi của người chơi thắng AI** trong lịch sử, lưu riêng ra `checkpoints/history_finetuned.pt` (không ghi đè model gốc).
+   - Cho phép AI fine-tune cực nhẹ (`lr = 1e-5`, `1 epoch` chống quên thảm họa) **chỉ từ các nước đi của người chơi thắng AI** trong lịch sử, lưu riêng ra `checkpoints/history_finetuned.pt` (không ghi đè model gốc).
 5. **Lichess Bot Online (`scripts/lichess_bot.py`):**
    - Kết nối trực tiếp model lên sàn **Lichess Bot API**, hỗ trợ `--upgrade` thành tài khoản BOT, tự nhận thách đấu và chế độ **`--auto-match`** tự tìm bot online theo khoảng Elo để đo Elo thực chiến công khai.
 
@@ -52,7 +53,7 @@ Mạng nơ-ron **SE-ResNet Policy–Value** (`ChessPolicyValueNet`) nhận thế
 python -m pip install -r requirements.txt
 python -m pip install fastapi "uvicorn[standard]" httpx
 
-# 2. Chạy toàn bộ kiểm thử tự động (40 tests: encoding, dataset, SE-ResNet, Batched MCTS, AlphaZero, API)
+# 2. Chạy toàn bộ kiểm thử tự động (43 tests: encoding, dataset, SE-ResNet, ONNX, Batched MCTS, Pondering, Syzygy, AlphaZero, API)
 python -m pytest -q
 
 # 3. Khởi động Web UI + Backend API (một cổng duy nhất http://127.0.0.1:8001)
@@ -120,7 +121,7 @@ deep-learning/
 │   └── utils/                        # seed.py, logging_utils.py
 ├── scripts/                          # train.py, train_alphazero.py, serve.py, play.py, predict.py, evaluate.py, lichess_bot.py, plot_history.py
 ├── web/                              # React 19 + TypeScript + Tailwind CSS 4 + Vite (5 trang)
-├── tests/                            # pytest (40 tests: core, SE-ResNet, Batched MCTS, AlphaZero, API)
+├── tests/                            # pytest (43 tests: core, SE-ResNet, ONNX, Batched MCTS, Pondering, Syzygy, AlphaZero, API)
 ├── docs/                             # Tài liệu hướng dẫn, mô tả hệ thống, báo cáo & luồng thuyết trình
 ├── train_colab.ipynb                 # Notebook huấn luyện Colab GPU (preset grandmaster + AlphaZero 5B + Resume)
 ├── checkpoints/                      # best.pt, alphazero_best.pt, history_finetuned.pt (+ .meta.json)

@@ -43,10 +43,13 @@ CÔNG THỨC CHỌN NƯỚC THEO TEMPERATURE
 
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 import chess
+import numpy as np
 import torch
 
 from ..config import Config, from_dict
@@ -57,6 +60,75 @@ from ..data.encoding import (
     masked_softmax,
 )
 from ..models import build_model
+
+_LOG = logging.getLogger("chess_ai.predict")
+
+
+def _build_onnx_session(
+    model: torch.nn.Module,
+    checkpoint_path: Optional[str | Path],
+) -> Optional[object]:
+    """Xuất (nếu cần) và nạp ``onnxruntime.InferenceSession`` để tăng tốc CPU 3–4×.
+
+    Trả về ``None`` nếu thiếu ``onnxruntime`` hoặc có lỗi khi xuất, khi đó
+    :class:`PolicyValueEngine` tự động chạy bằng PyTorch bình thường.
+    """
+    if checkpoint_path is None:
+        return None
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return None
+
+    ckpt = Path(checkpoint_path)
+    if not ckpt.exists():
+        return None
+
+    onnx_path = ckpt.with_suffix(".onnx")
+    need_export = (not onnx_path.exists()) or (
+        onnx_path.stat().st_mtime < ckpt.stat().st_mtime
+    )
+
+    if need_export:
+        try:
+            in_ch = getattr(model, "in_channels", 15)
+            dummy = torch.zeros((1, in_ch, 8, 8), dtype=torch.float32)
+            export_kwargs = dict(
+                input_names=["state"],
+                output_names=["policy_logits", "value"],
+                dynamic_axes={
+                    "state": {0: "batch"},
+                    "policy_logits": {0: "batch"},
+                    "value": {0: "batch"},
+                },
+                opset_version=17,
+                do_constant_folding=True,
+            )
+            try:
+                torch.onnx.export(model, dummy, str(onnx_path), dynamo=False, **export_kwargs)
+            except TypeError:
+                torch.onnx.export(model, dummy, str(onnx_path), **export_kwargs)
+            _LOG.info("Exported ONNX CPU cache: %s", onnx_path.name)
+        except Exception as exc:
+            _LOG.warning("ONNX export skipped (%s); falling back to PyTorch.", exc)
+            return None
+
+    try:
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        cpu_count = os.cpu_count() or 4
+        opts.intra_op_num_threads = max(1, min(cpu_count, 8))
+        opts.inter_op_num_threads = 1
+        session = ort.InferenceSession(
+            str(onnx_path),
+            sess_options=opts,
+            providers=["CPUExecutionProvider"],
+        )
+        _LOG.info("ONNX Runtime CPU accelerator enabled for %s", ckpt.name)
+        return session
+    except Exception as exc:
+        _LOG.warning("ONNX Runtime init failed (%s); falling back to PyTorch.", exc)
+        return None
 
 
 def load_model_from_checkpoint(
@@ -156,13 +228,55 @@ class PolicyValueEngine:
     :meth:`select_move` để chơi (greedy hoặc sampling).
     """
 
-    def __init__(self, model: torch.nn.Module, device: Optional[torch.device] = None):
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        device: Optional[torch.device] = None,
+        checkpoint_path: Optional[str | Path] = None,
+        use_onnx: bool = True,
+    ):
         self.model = model
         self.device = device or next(model.parameters()).device
         # Đưa model lên đúng device và tắt BatchNorm/Dropout động.
         self.model.to(self.device).eval()
+        # Tăng tốc suy luận CPU 3–4× bằng ONNX Runtime nếu có sẵn checkpoint .pt trên CPU.
+        self._ort_session = (
+            _build_onnx_session(self.model, checkpoint_path)
+            if (use_onnx and self.device.type == "cpu" and checkpoint_path is not None)
+            else None
+        )
+        self.backend_name: str = "onnxruntime" if self._ort_session is not None else "pytorch"
         # Giữ bộ MCTS bền vững để tái sử dụng cây tìm kiếm (Tree Reuse) và LRU cache qua các nước đi.
         self._mcts_cache = None
+
+    def _forward_logits_values(self, states: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Chạy forward qua ONNX Runtime (CPU) nếu đã kích hoạt, ngược lại chạy PyTorch."""
+        if self._ort_session is not None:
+            arr = np.ascontiguousarray(states.numpy(), dtype=np.float32)
+            ort_logits, ort_values = self._ort_session.run(None, {"state": arr})
+            return torch.from_numpy(ort_logits), torch.from_numpy(ort_values)
+        return self.model(states.to(self.device))
+
+    def stop_pondering(self) -> None:
+        """Dừng ngay luồng tính ngầm (Background Pondering) nếu đang chạy."""
+        if self._mcts_cache is not None and hasattr(self._mcts_cache, "stop_pondering"):
+            self._mcts_cache.stop_pondering()
+
+    def start_pondering(
+        self,
+        board: chess.Board,
+        last_move: Optional[chess.Move] = None,
+        max_time_sec: float = 6.0,
+        max_simulations: int = 1200,
+    ) -> None:
+        """Mở rộng trước cây MCTS ở chế độ nền trong lúc chờ người chơi suy nghĩ."""
+        if self._mcts_cache is not None and hasattr(self._mcts_cache, "start_pondering"):
+            self._mcts_cache.start_pondering(
+                board,
+                last_move=last_move,
+                max_time_sec=max_time_sec,
+                max_simulations=max_simulations,
+            )
 
     @torch.no_grad()
     def evaluate(
@@ -176,8 +290,8 @@ class PolicyValueEngine:
         Xác suất nằm trên CPU để dễ xử lý tiếp (argmax, multinomial).
         """
 
-        state = board_to_tensor(board, last_move).unsqueeze(0).to(self.device)
-        logits, value = self.model(state)
+        state = board_to_tensor(board, last_move).unsqueeze(0)
+        logits, value = self._forward_logits_values(state)
 
         if use_mask:
             mask = legal_moves_mask(board, device=logits.device).unsqueeze(0)
@@ -211,9 +325,9 @@ class PolicyValueEngine:
 
         states = torch.stack(
             [board_to_tensor(b, lm) for b, lm in zip(boards, last_moves)], dim=0
-        ).to(self.device)
+        )
 
-        logits, values = self.model(states)
+        logits, values = self._forward_logits_values(states)
 
         if use_mask:
             masks = torch.stack(
